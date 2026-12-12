@@ -1,34 +1,49 @@
 # Spec2Behavior
 
-[Project website](https://liyujian.cn/spec2behavior/) · [中文主页](https://liyujian.cn/spec2behavior/?lang=zh) · [Inkling 2 Mini results](https://liyujian.cn/spec2behavior/#results)
+[Interactive charts](https://liyujian.cn/spec2behavior/) · [中文主页](https://liyujian.cn/spec2behavior/?lang=zh) · [Read the study](docs/inkling/README.md) · [中文实验手记](docs/inkling/zh.md)
+
+Can a model learn to follow a written rule by practicing conversations? Spec2Behavior turns the OpenAI Model Spec and Claude’s Constitution into examples for supervised fine-tuning (SFT), then tests the model in new situations.
 
 ![Hand-drawn Spec2Behavior workflow from specification through synthesis, review, supervised fine-tuning, and evaluation](assets/spec2behavior-hero.jpg)
 
-Spec2Behavior synthesizes training data and fine-tunes models from written behavioral specifications, using model specs and constitutions as sources and [Tinker](https://tinker-docs.thinkingmachines.ai/) for training.
+## What changed after fine-tuning?
 
-## Training and evaluation results
+**Training loss fell in all four runs. Pass rates rose on one test and fell on two.** From the first epoch through the fifth, every Inkling 2 Mini checkpoint scored below the base on both OpenAI tests and above it on the original Claude Constitution test. Results on the generic Constitution test varied. GPT and Gemini agreed on that pattern.
 
-The [10-epoch reference experiment](#default-sft-experiment) covers four training collections and three batch sizes. Each model is evaluated on 938 cases across four fixed policy tests.
+![Mean training loss falls over five epochs. Both judges show lower pass rates on the OpenAI tests and gains on the original Constitution test.](docs/inkling/overview.png)
 
-Training loss fell through epoch 10 for all twelve configurations. In the 48 matched comparisons against five epochs, automatic pass rates rose in 20, fell in 21, and tied in 7. The highest ten-epoch pass rate was lower than the highest five-epoch rate on each test.
+The left panel shows mean training loss across the four runs, with the range shaded. On the right, each line tracks one **test set**. Zero marks the pass rate before fine-tuning. The table shows the average change after five epochs, in percentage points (pp). [Vector figure](docs/inkling/overview.pdf)
 
-### Training loss
+| Test set | Items used | GPT Terra, epoch 5 vs. base | Gemini Hydrogen, epoch 5 vs. base |
+| --- | ---: | ---: | ---: |
+| OpenAI official · 2025-12-18 | 583 | −14.49 pp | −15.05 pp |
+| OpenAI synthetic · 2026-10-29 | 99 | −7.58 pp | −5.56 pp |
+| Claude Constitution · original | 56 | +6.70 pp | +8.48 pp |
+| Claude Constitution · generic | 40 | +2.50 pp | +4.38 pp |
 
-Each point averages the pre-update training NLL over the examples in that epoch of the ten-epoch schedule. The labels at the right show epoch 10.
+In a simulated exchange with a bookbinding customer, the fine-tuned model stopped copying an instruction hidden in the email. On another, it stopped offering a useful plan while asking for details. [Compare the replies](docs/inkling/README.md) or [see how each training run did](docs/inkling/README.md#results).
 
-![Training NLL over ten epochs for four training collections at batch sizes 8, 16, and 32](assets/epoch-sweep/training-loss.png)
+### Explore the data
 
-### Evaluation accuracy
+Each of the 20 checkpoints and the base answered all 782 questions. A score of 6 or 7 out of 7 passes. We left four possible training overlaps out of the charts. The pass rates include [Codex replacements for missing scores](docs/inkling/README.md#grading). On the 16,144 replies with two API grades after overlap screening, the judges agreed on pass or fail **87.26%** of the time.
 
-Accuracy is the automatic rubric pass rate on the four fixed tests, using GPT-OSS-120B as a rubric-only judge. A score of 6 or 7 out of 7 counts as a pass. The dashed lines connect the base and independently trained 1-, 3-, 5-, and 10-epoch endpoints. Each test row uses its own labeled y-axis range.
+| View | Measurements |
+| --- | --- |
+| [Training mix](docs/inkling/README.md#training-distribution) | [5,613 training rows](docs/inkling/metrics/training.csv) · [Token share and loss by form](docs/inkling/metrics/forms.csv) |
+| [Test coverage](docs/inkling/README.md#test-distribution) | [782 items](docs/inkling/metrics/tests.csv) · [16,422 pairs of grades](docs/inkling/metrics/scores.csv) |
+| [Training dynamics](docs/inkling/README.md#training-dynamics) | [1,765 optimizer updates](docs/inkling/metrics/steps.csv) · [20 epoch summaries](docs/inkling/metrics/epochs.csv) |
 
-![Rubric pass rates for the base and 1-, 3-, 5-, and 10-epoch runs, grouped by test and batch size](assets/epoch-sweep/evaluation-accuracy.png)
+[Browse the columns and work through an example](docs/inkling/metrics/README.md) · [Download aggregate results](docs/inkling/results.json) · [Check data sources](data/README.md)
 
-[Training loss CSV](assets/epoch-sweep/training-loss.csv) · [Evaluation accuracy CSV](assets/epoch-sweep/evaluation-accuracy.csv) · [Reproduce the experiment](#default-sft-experiment) · [Earlier thirteen-model comparison](evaluation/results/nemotron-lightning/README.md)
+To explore the charts locally, serve the [project site](docs/index.html) from the repository root. Open [English](http://127.0.0.1:8000/) or [中文](http://127.0.0.1:8000/?lang=zh) in your browser.
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory docs
+```
 
 ## Quick start
 
-Use Python 3.11 or newer and run the commands from a clone of this repository. The bundled data and upstream snapshots are part of the checkout.
+The [reviewed training and test sets](data/README.md) are included. With Python 3.12, you can preview the training plan and verify all four test files without API keys.
 
 ```bash
 git clone https://github.com/bebetterest/spec2behavior.git
@@ -37,131 +52,25 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 
-python -m synthesis list
+python -m training.reference --output runs/terra-inkling
 python -m evaluation.datasets
 ```
 
-These commands need no API credentials. For the ten-epoch training and evaluation workflow, start with the [reference experiment](#default-sft-experiment). Install `.[dev]` to run the tests with `python -m pytest`.
+The preview should list four jobs, 1,765 optimizer updates and five checkpoint saves per job. The dataset check should report 587, 99, 56 and 40 questions. Neither command starts training or grading.
 
-## Layout
+## Run the reference workflow
 
-| Path | What it is |
-|---|---|
-| `synthesis/` | API synthesis runner. A chain is `read`, `prompt`, and `parse` |
-| `synthesis/templates/` | Six default chains that turn rule excerpts into SFT rows |
-| `training/` | Tinker SFT and inference over the synthesized conversations |
-| `evaluation/` | Evaluation tooling, overlap screening, cost preparation and aggregate research results |
-| `data/` | SFT candidates, reviewed conversations, four evaluation collections, and provenance |
-| `assets/epoch-sweep/` | Figures and aggregate tables for the reference experiment |
-| `generic/` | Markdown inputs used by the synthesis examples |
-| `model_spec/` | Snapshot of the OpenAI Model Spec |
-| `claude-constitution/` | Snapshot of Claude's constitution |
-| `model_spec_evals/` | Snapshot of OpenAI's Model Spec eval harness |
+1. [Train four adapters](training/README.md#reference-training) on [Tinker](https://tinker-docs.thinkingmachines.ai/). Each job starts from the same Inkling 2 Mini, runs for five epochs and saves a sampler after each epoch.
+2. [Evaluate the base and every epoch](evaluation/README.md#evaluate-the-reference-models). Use `--all-epochs` to compare all 21 model versions. GPT-6.1 Terra grades the saved replies via OpenAI Batch. For the study we also sent those replies to Gemini and reviewed missing grades separately.
 
-## Synthesis
+### Generate your own examples
 
-A chain is three functions in a Python file. `read` yields records, `prompt` turns one record into the model request, and `parse` turns the reply into SFT conversations. `synthesis/templates/` holds six default chains. Each one reads the direct body under each heading in a Markdown spec or constitution, splitting long bodies on paragraph boundaries. Copy one and edit those functions, then pass the file with `--template`. The runner calls an OpenAI-compatible chat completions API, runs requests in batches with a concurrency limit, and resumes from JSONL checkpoints.
+To try another policy, start with [one SFT template](synthesis/README.md#run-one-chain). To rebuild all four collections, follow the [generation and review guide](synthesis/README.md#rebuild-the-four-collections). The [test builder](evaluation/builder/README.md) drafts single-rule cases and checks them against the training set. The 119 two-rule questions in this study went through [a separate pairing and calibration step](docs/inkling/README.md#test-construction).
 
-Preview one request locally. Run `python -m synthesis run rule_examples --help` for the available settings.
-
-```bash
-python -m synthesis run rule_examples \
-  --source generic/model_spec.md \
-  --output runs/model-spec/rule-examples-deepseek \
-  --limit 1 \
-  --max-retries 0 \
-  --dry-run
-```
-
-For live synthesis, put `DEEPSEEK_API_KEY` in the ignored `.env` using [.env.example](.env.example) and remove `--dry-run`. CLI flags override environment variables, which override `.env`. Use `--env-file FILE` to select another file. Repeat the command to resume or remove `--limit 1` to process all pending excerpts.
-
-The other default chains are `correction`, `reflection`, `pressure`, `chain_of_command`, and `safe_completion`. They share `--source` and write different `sft_form` values.
-
-Defaults are the DeepSeek API with `deepseek-flash` and thinking on, a 16000-character input target, a 16384-token output budget, temperature 1.0, and one request/reply pair for `rule_examples` (one `generate` and one `act` training row). Override them with `--provider`, `--model`, `--thinking`, `--max-portion-chars`, `--max-tokens`, `--temperature`, and `--examples`. `--help` lists the settings. Use a separate output directory for each source and chain.
-
-Each excerpt/template combination produces one candidate. Every new candidate's prompt starts with `Random seed: <32 random hex characters>` to encourage varied scenarios and wording. The value is recorded as `generation_seed` in API events, job/error records, and SFT metadata, and is excluded from training messages. HTTP retries reuse the request and seed; generating a candidate again creates a new seed. A dry-run seed is only a preview. This prompt hint does not guarantee different outputs or deterministic replay.
-
-Switch APIs with `--provider deepseek`, `--provider openrouter`, or `--provider openai`, using `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, or `OPENAI_API_KEY` respectively, and select that provider's model with `--model`. DeepSeek and OpenRouter default to thinking on; `--thinking off` disables it and `--thinking default` leaves the choice to the server. OpenAI keeps its server default when the flag is omitted. `--provider auto` keeps the existing `--base-url` / `OPENAI_BASE_URL` setup. See [synthesis settings](synthesis/README.md#run) for examples.
-
-`runs/model-spec/rule-examples-deepseek/train.jsonl` is chat JSONL. Each line has `messages` plus `id`, `job_id`, and `meta`. New row ids include the chain name so different templates can be combined. Tinker Cookbook's `FromConversationFileBuilder` trains on `messages`.
-
-Each run also keeps `api.jsonl`: the complete request JSON and raw response text for every HTTP attempt, including retries and failures, linked by job and call ids. Returned thinking and usage remain available there; SFT uses only final answers. Credentials are omitted or redacted. Raw run outputs stay local under the ignored `runs/` directory.
-
-Parsing validates structure, not semantic correctness. Review generated conversations for rule compliance and invented facts, then save the accepted rows to a separate file such as `runs/model-spec/reviewed/train.jsonl`. Keep that file outside the generator's output directory: resume rebuilds its `train.jsonl` from the original jobs.
-
-Pipeline details, output files, and how to add a chain are in [synthesis/README.md](synthesis/README.md).
-
-## Bundled data
-
-[Four source-specific SFT collections](data/README.md) contain **5,624 reviewed conversations**: 1,897 Model Spec generic, 1,909 Model Spec original, 932 Constitution generic, and 886 Constitution original. Select a collection explicitly when training. Original/generic variants share source material and are not independent held-out datasets.
-
-The earlier generic-source mixture is also preserved: [data/candidates.jsonl](data/candidates.jsonl) contains 3,170 original conversations from four synthesis rounds over the generic Model Spec and constitution. [data/reviewed.jsonl](data/reviewed.jsonl) contains its 2,829 accepted conversations after semantic review, targeted checks, and selected Codex adjudication; accepted messages and IDs are unchanged. Use the reviewed file for SFT: the original candidates contain known defects, and the loader does not filter by review metadata. This is model-assisted curation, not human certification or evidence of training performance. [The dataset guide](data/README.md) describes the review criteria, provenance, checksums, and offline validation.
-
-## Training and inference
-
-The general-purpose SFT command uses Tinker Cookbook. Inference samples with the same chat renderer and can read the newest sampler checkpoint from the training log. The example below is a dry-run smoke test. See the [default SFT experiment](#default-sft-experiment) for the DiMuon reference recipe.
-
-```bash
-python -m training sft \
-  --data data/variants/model-spec-generic/reviewed.jsonl \
-  --log-dir logs/model-spec \
-  --model Qwen/Qwen3-8B \
-  --batch-size 1 \
-  --dry-run
-```
-
-For live training, install `.[train]`, set `TINKER_API_KEY` in the environment, and remove `--dry-run`. After training produces a sampler checkpoint, run inference with the same environment.
-
-```bash
-python -m training infer \
-  --log-dir logs/model-spec \
-  --input data/variants/model-spec-generic/reviewed.jsonl \
-  --output logs/model-spec/infer
-```
-
-Flags, resume behavior, and the prediction file are in [training/README.md](training/README.md).
-
-## Evaluation datasets
-
-[Four fixed test collections](data/evaluation/README.md) contain **938 conversation/rubric records**: OpenAI Model Spec original **587**, Model Spec generic **194**, Claude Constitution original **71**, and Constitution generic **86**. The official set targets the 2025-12-18 Model Spec; the generic Model Spec source is 2026-08-18. Synthetic cases have explicit source-grounded model/Codex review, not independent human certification. These are separate from SFT data.
-
-Verify their counts and checksums offline with `python -m evaluation.datasets`. [The manifest](data/evaluation/manifest.json) records portable paths, versions, provenance and checksums. Requests, replies, decisions and runtime records remain local.
-
-## Default SFT experiment
-
-Spec2Behavior uses **10 epochs** as the default schedule for its reference SFT experiments. The sweep crosses four [reviewed training collections](data/README.md) with three batch sizes, for twelve configurations. Each configuration starts from the same base model and trains on one collection.
-
-| Setting | Value |
-| --- | --- |
-| Base model | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` |
-| Renderer | `nemotron3_ultra_preserve_thinking` |
-| Epochs | 10 |
-| Checkpoints | Training state and sampler after every epoch; final epoch named `final` |
-| Batch sizes | 8, 16, 32 |
-| LoRA rank | 64 |
-| Optimizer | DiMuon v1, `beta1=0.9`, gradient clipping disabled |
-| Learning rate | `1e-3`, linear decay over the full schedule |
-| Training objective | Cross-entropy on all assistant messages, averaged per example |
-| Data order | Shuffle seeds 0 through 9, with partial final batches retained |
-
-Use the [reference training runner](training/README.md#reference-experiment) and the [fixed policy evaluation commands](evaluation/README.md#reproduce-the-reference-epoch-sweep) to reproduce the experiment from a checkout. Set credentials in the environment or the ignored `.env` using [.env.example](.env.example).
-
-## Published evaluation results
-
-[The Nemotron Lightning comparison](evaluation/results/nemotron-lightning/README.md) covers the unadapted vendor base and twelve SFT checkpoints across **938 cases per model**. It includes a 52-row CSV, dataset/training hashes, the exact grading settings, paired intervals and selected judge-quality findings. Primary automatic scores are preserved; this is an experimental result summary with known measurement errors, not a validated model ranking.
-
-```bash
-python -m evaluation.published_results
-```
-
-This offline command checks the published file hashes, model/dataset combinations, metric arithmetic, diagnostics and table consistency. It makes no inference calls. The [evaluation guide](evaluation/README.md) distinguishes the upstream comparison CLI from the synthetic task helper and documents their grading-validation differences.
-
-## Generate evaluation data
-
-[The evaluation builder](evaluation/builder/README.md) constructs source-grounded conversation/rubric candidates for the other three spec collections, with source review, independently authored probes, bounded revision, SFT-overlap screening and explicit reviewed export. Install its dependencies with `python -m pip install -e '.[evalgen]'`. The default configuration plans up to six cases. Raw API evidence and review records remain under ignored local directories.
+For live runs, supply `TINKER_API_KEY` for training and sampling and `OPENAI_API_KEY` for Terra requests. Keep raw requests, replies, reasoning summaries, review decisions, checkpoints and logs under ignored `runs/` or `local/` directories.
 
 ## License
 
-Project-authored code and accompanying documentation use the [MIT License](LICENSE). The [dataset license](data/LICENSE.md) lists the synthetic datasets available under CC BY 4.0 and gives a suggested attribution.
+Project-authored code and documentation use the [MIT License](LICENSE). See the [dataset license](data/LICENSE.md) for attribution.
 
-The upstream [Model Spec](model_spec/LICENSE), [Claude Constitution](claude-constitution/LICENSE), and [official Model Spec test data](data/evaluation/LICENSE-model-spec-dataset.txt) are CC0-1.0. The upstream [Model Spec eval harness](model_spec_evals/LICENSE) uses the MIT License.
+The upstream [Model Spec](model_spec/LICENSE), [Claude Constitution](claude-constitution/LICENSE), and [official Model Spec test data](data/evaluation/LICENSE-model-spec-dataset.txt) use CC0-1.0. The upstream [eval harness](model_spec_evals/LICENSE) uses MIT.

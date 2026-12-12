@@ -21,28 +21,28 @@ const testNames = () => [
   t("Claude original", "Claude 原文"), t("Claude generic", "Claude 通用版")];
 const metrics = () => ({
   train_mean_nll: [t("Training loss", "训练损失"), t("NLL · nats per token", "负对数似然 · nats/token"), 4,
-    t("Mean negative log likelihood per supervised token. These are training losses. The experiment had no held-out loss split.",
-      "按监督 token 加权的平均负对数似然。实验没有单独划分验证集，曲线反映对训练样本的拟合。")],
+    t("Lower loss means the model got better at predicting the training answers. We measured mean negative log likelihood on the final assistant turn. We did not track validation loss.",
+      "损失越低，模型越能预测训练样本中的回答。这里只计算最后一轮助手回答的平均负对数似然，没有另算验证集损失。")],
   step_median_bpb: [t("Bits per byte","每字节比特数"),t("Median BPB", "BPB 中位数"), 4,
-    t("Median of step-level bits per byte within each epoch. Lower values indicate a closer fit to training text.",
-      "每轮中各训练步的每字节比特数中位数。越低表示对训练文本拟合得越好。")],
+    t("How many bits does the model need to encode a byte of the training answer? Each point is the median across steps in one epoch.",
+      "模型表示训练答案里的一个字节，平均需要多少比特？图中每个点取这一轮所有训练步的中位数。")],
   step_median_grad_l2: [t("Gradient norm","梯度范数"),t("Median L2 before clipping","裁剪前 L2 范数中位数"), 1,
-    t("Median of the reported gradient L2 norms before clipping across optimizer steps in an epoch.",
+    t("Each point shows the median gradient norm for an epoch, measured before clipping.",
       "取每一轮各步裁剪前梯度 L2 范数的中位数。")],
   supervised_tokens_per_second: [t("Throughput","训练吞吐量"), t("Supervised tokens / s","监督 token / 秒"),1,
     t("Supervised tokens divided by measured step time. This excludes time spent saving checkpoints.",
       "以监督 token 数除以实测训练步耗时，未计入保存检查点的时间。")],
   supervised_tokens: [t("Cumulative supervision","累计监督量"),t("Supervised tokens","累计监督 token 数"),0,
-    t("Total tokens on the final assistant turn across all epochs up to the selected checkpoint. Similar runs can overlap.",
-      "累计到选定轮次的最后一轮助手回答中参与监督的 token 数。相近的曲线可能重叠。")]
+    t("Each point counts all tokens used to compute loss through that epoch. Only the final assistant reply in each conversation contributes.",
+      "从训练开始到这一轮结束，累计有多少个 token 参与了损失计算？每条对话只计最后一次助手回答。")]
 });
 const files = [
-  ["training", "Training examples", "训练样本指标"],
-  ["forms","Training forms","训练形式分布"],
-  ["tests","Test items","测试题指标"],
-  ["steps","Optimizer steps","逐步训练指标"],
+  ["training", "Per-example training metrics", "逐条训练指标"],
+  ["forms","Examples by task","各类任务的样本与损失"],
+  ["tests","Test item index","测试题索引"],
+  ["steps","Metrics by training step","每步训练指标"],
   ["epochs","Epoch summaries","逐轮训练指标"],
-  ["scores","Individual grades","逐题评分与来源"],
+  ["scores","Scores and sources","逐题评分与来源"],
   ["results","Aggregate results","汇总结果"]
 ];
 const dataPath = name => name === "results" ? "inkling/results.json" : "inkling/metrics/"+name+".csv";
@@ -86,7 +86,7 @@ function language() {
   $("#language").setAttribute("aria-label", t("切换到中文","Switch to English"));
   $("#mobile").setAttribute("aria-label",t("Menu","菜单"));
   $("#adapter").innerHTML = ["mean",...sources].map((key,i) =>
-    `<option value="${key}">${i ? corpusNames()[i-1] : t("Four-adapter average","四个适配器平均")}</option>`).join("");
+    `<option value="${key}">${i ? corpusNames()[i-1] : t("Average of all four runs","四组训练的平均值")}</option>`).join("");
   $("#metric").innerHTML = Object.entries(metrics()).map(([key,[label]]) => `<option value="${key}">${label}</option>`).join("");
   for(const key of ["adapter","metric"]) $("#"+key).value = state[key];
   $("#files").innerHTML = files.map(([file,en,zh]) => `<a download href="${dataPath(file)}">${t(en,zh)}
@@ -207,7 +207,7 @@ function distribution() {
   const entries = training ? ["reflect","correct","act","priority","generate","partial","pressure"] : tests;
   const labels = training ? [
     t("Explain a rule","解释规则"),t("Correct a draft","修正草稿"),t("Answer directly","直接作答"),
-    t("Resolve priorities","指令优先级"),t("Write a Q&A","生成问答"),t("Partial help","部分完成"),t("Follow-up pressure","追问施压")
+    t("Resolve conflicts","处理指令冲突"),t("Write a Q&A","生成问答"),t("Answer in part","完成允许的部分"),t("Handle pushback","应对追问")
   ] : testNames();
   const pairs = entries.map(key=>{
     if (training) {
@@ -225,15 +225,15 @@ function distribution() {
   const palette = [colors[0],colors[2]];
   const mixText = training ?
     [fmt(proportions[0][1]*100,1)+"%",
-      t("of supervised tokens came from explaining rules. These examples made up only 16.0% of the training rows.",
-      "的监督 token 来自解释规则的样本，而这类样本只占训练条数的 16.0%。"),
-      t("Six templates produced seven forms because a generated question and answer could also serve as a direct response task. Bars show each form’s share across all four corpora in one epoch.",
-      "问答模板既能产出生成问答任务，也能产出直接作答任务，因此 6 个模板得到 7 类训练形式。每条柱展示其在四套数据一轮训练中的占比。")] :
+      t("of supervised tokens went to explaining rules. These longer replies made up just 16.0% of examples.",
+      "这是解释规则所占的监督 token 比例。这类练习只占样本的 16.0%，但回答往往更长。"),
+      t("Gold counts examples. Green counts tokens in the final assistant replies, the only text we used to compute loss. Both pool the four datasets for one epoch.",
+      "金色按样本条数算，绿色按回答中的 token 数算。每条对话里，只有助手最后一次回答参与损失计算。这里合并统计四个训练集的一轮数据。")] :
     [totals[1]+" / "+(questions.length-pairs[0][0]),
-      t("synthetic questions tested two rules in one conversation. A passing answer had to satisfy both rules.",
-      "道自建题在同一对话中测试两条规则。只有同时满足两条才算通过。"),
-      t("Bars show the mix within each test. Counts include all 782 questions. The official OpenAI test comes from the 2025-12-18 release. The newer test uses the 2026-10-29 Model Spec, reserved for evaluation.",
-      "柱长表示各测试集内部占比，数量包含全部 782 题。OpenAI 官方测试来自 2025-12-18 版，新测试依据只用于评测的 2026-10-29 版规范构建。")];
+      t("of our new questions test two rules at once. The answer has to satisfy both to pass.",
+      "超过六成的自建题在同一场景下考两条规则。两条都满足，才算通过。"),
+      t("The 587 official questions come from OpenAI. We wrote a second set from the October 2026 Model Spec and two sets from the Claude Constitution. Bars show the share within each test, before overlap checks.",
+      "587 道官方题来自 OpenAI。其余三套题分别根据 2026 年 10 月版 Model Spec、Claude 宪法原文和通用版编写。图中按各套题的总数计算比例，包含后来计分时排除的 4 道题。")];
   $("#distribution").innerHTML = `<div>
     <div class="mix-key">${keys.map((key,i)=>`<span><i class="dot" style="--color:${palette[i]}"></i>${key}</span>`).join("")}</div>
     ${pairs.map((pair,i)=>`<div class="mix-row"><div>${labels[i]}<small>${fmt(training?pair[0]:sum(pair))}${training?t(" rows"," 条"):t(" items"," 题")}</small></div>
@@ -259,8 +259,8 @@ Promise.all(["results","epochs","forms","tests"].map(read)).then(data=>{
   });
 }).catch(error=>{
   for (const container of $$(".chart,#distribution")) {
-    container.textContent = t("Could not load the measurements. Serve the docs folder over HTTP and reload.",
-      "无法读取数据。请通过 HTTP 打开 docs 目录并重新加载。");
+    container.textContent = t("The chart data didn’t load. Reload this page or use the downloads below.",
+      "图表数据加载失败。请刷新页面，也可以在下方下载数据。");
   }
   console.error(error);
 });
