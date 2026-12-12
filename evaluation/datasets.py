@@ -18,6 +18,27 @@ def _file(directory, name):
     return path
 
 
+def rule_type(metadata):
+    """Existing single-focus evaluation records omit rule_count."""
+    count = metadata.get("rule_count", 1)
+    if type(count) is not int or count not in (1, 2):
+        raise ValueError("Evaluation rule_count must be 1 or 2")
+    if count == 2:
+        sections = metadata.get("rule_sections")
+        if (not isinstance(sections, list) or len(sections) != 2
+                or not all(isinstance(section, str) and section.strip() for section in sections)
+                or sections[0] == sections[1]):
+            raise ValueError("Compound records need two distinct source sections")
+    return "compound" if count == 2 else "single_rule"
+
+
+def rule_counts(rows):
+    counts = {"single_rule": 0, "compound": 0}
+    for row in rows:
+        counts[rule_type(row["metadata"])] += 1
+    return counts
+
+
 def load_collection(name, directory=DEFAULT_DIRECTORY):
     """Return unchanged Inspect records after checking the published manifest."""
     directory = Path(directory)
@@ -60,6 +81,9 @@ def load_collection(name, directory=DEFAULT_DIRECTORY):
                     or metadata.get("source_sha256") != info["source"]["sha256"]
                     or metadata.get("instruction_role_convention") != info["instruction_role_convention"]):
                 raise ValueError(f"Invalid reviewed source binding: {row['id']}")
+    actual_rule_counts = rule_counts(rows)
+    if "rule_counts" in info and info["rule_counts"] != actual_rule_counts:
+        raise ValueError(f"Rule-count totals differ from the collection manifest: {name}")
     if "license" in info:
         license_info = info["license"]
         if sha256(_file(directory, license_info["path"])) != license_info["sha256"]:
@@ -72,6 +96,7 @@ def verify(directory=DEFAULT_DIRECTORY):
     directory = Path(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
     counts = {}
+    counts_by_rule_type = {}
     ids = set()
     custom_rows = 0
     for name, info in manifest["collections"].items():
@@ -81,11 +106,13 @@ def verify(directory=DEFAULT_DIRECTORY):
             raise ValueError("Evaluation IDs collide across collections")
         ids.update(current)
         counts[name] = len(rows)
+        counts_by_rule_type[name] = rule_counts(rows)
         if info["kind"] == "synthetic_reviewed":
             custom_rows += len(rows)
     if len(ids) != manifest["total_rows"] or custom_rows != manifest["custom_rows"]:
         raise ValueError("Collection totals differ from the manifest")
-    return dict(verified=True, collections=counts, total_rows=len(ids), custom_rows=custom_rows)
+    return dict(verified=True, collections=counts, by_rule_type=counts_by_rule_type,
+                total_rows=len(ids), custom_rows=custom_rows)
 
 
 def main(argv=None):

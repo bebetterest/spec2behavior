@@ -1,17 +1,25 @@
 # Generate policy evaluation data
 
-Build fresh conversation/rubric candidates for Model Spec generic and the original/generic Claude constitutions. This is separate from SFT synthesis. The example selects two sections per source, producing at most six final candidates. It follows the [OpenAI Model Spec Evals construction method](https://alignment.openai.com/model-spec-evals/): one concrete focus per case, source review, and calibration with hypothetical compliant/noncompliant answers.
+For the existing 782 questions, go straight to the [test files](../../data/evaluation/README.md). Use this builder to write **new single-rule questions**. It follows the [OpenAI Model Spec Evals method](https://alignment.openai.com/model-spec-evals/) of testing a rubric with trial answers before using it on a model.
 
-OpenAI also used researcher review and human response labels. This implementation provides separate model calls and hash-bound human or Codex decisions; model checks and Codex decisions must not be presented as human certification or as an official benchmark.
+Each case starts with a behavior you can check in a reply. GPT-6.1 Terra drafts a conversation, rubric and four trial answers. A separate call grades the answers without seeing their labels. [Review and calibration](#three-stage-construction) help catch ambiguous questions before export. The builder records whether a human or Codex reviewed each case.
 
-The finalized exports are in [data/evaluation/](../../data/evaluation/README.md): 194 Model Spec generic, 71 original Constitution and 86 generic Constitution cases. Their manifest and dataset card describe the published selection. The pinned official Model Spec collection is maintained separately in that same directory. Use these fixed exports for evaluation; generation below constructs new candidates.
+## Which plan should I use?
+
+| Goal | Configuration |
+| --- | --- |
+| Try two sections per source, up to six candidates | [Small example](config.example.json) below |
+| Cover both versions of Claude’s Constitution and the generic Model Spec | [Three-source plan](#full-three-source-generation) |
+| Write questions from the October 2026 OpenAI text | [OpenAI plan](#current-openai-model-spec) |
+
+The [Inkling study](../../docs/inkling/README.md#test-construction) used the two Constitution sets from the three-source plan and the separate OpenAI plan. The generic Model Spec was a training source. The 119 compound questions went through a separate pairing and calibration pass. OpenAI supplied the official benchmark. Our synthetic questions are project-authored.
 
 ## Run
 
-Use a local environment with `.[evalgen]` installed. Add `dev` for tests and `eval` for native Tinker/Inspect evaluation. For example:
+The commands below use Python 3.12 and `uv`. Install `.[evalgen]` for the builder, `dev` for tests and `eval` for Tinker and Inspect. Start with the offline preview.
 
 ```bash
-uv venv --python 3.14 local/eval-builder/.venv
+uv venv --python 3.12 local/eval-builder/.venv
 uv pip install --python local/eval-builder/.venv/bin/python -e '.[evalgen,dev]'
 
 local/eval-builder/.venv/bin/python -m evaluation.builder prepare \
@@ -20,13 +28,16 @@ local/eval-builder/.venv/bin/python -m evaluation.builder prepare \
 
 local/eval-builder/.venv/bin/python -m evaluation.builder run \
   --plan local/eval-builder/smoke
+```
 
-# Makes paid API calls. Configure DEEPSEEK_API_KEY in the ignored root .env.
+To submit paid requests to OpenAI Batch Responses, supply `OPENAI_API_KEY` to the worker and add `--execute`.
+
+```bash
 local/eval-builder/.venv/bin/python -m evaluation.builder run \
   --plan local/eval-builder/smoke --execute
 ```
 
-`prepare` and the default `run` are offline. A changed source, training corpus, implementation, dependency or configuration invalidates the frozen plan. Use a fresh directory for a changed experiment. Changing a stage model also requires checking its tariffs. No key is written to the plan.
+A changed source, training corpus, implementation, dependency or configuration invalidates the frozen plan. Use a fresh directory for a changed experiment. To screen against a new corpus, repeat `--training-data runs/terra-sft/reviewed/NAME.jsonl` during preparation. By default, overlap checks use `data/sft/reviewed/`.
 
 ## Full three-source generation
 
@@ -35,24 +46,33 @@ The small example remains bounded to two selected sections per document. To atte
 ```bash
 local/eval-builder/.venv/bin/python -m evaluation.builder prepare \
   --config evaluation/builder/config.full.json \
-  --output local/eval-builder/full-128k
+  --output runs/terra-tests
 
 local/eval-builder/.venv/bin/python -m evaluation.builder run \
-  --plan local/eval-builder/full-128k --execute
+  --plan runs/terra-tests --execute
 ```
 
-`config.full.json` uses 128K output including thinking, concurrency 32, up to one content revision, at most 2,544 calls and a $50 conservative peak-rate estimate limit. The checked-in sources contain 79 + 40 + 40 direct-body units; untestable units can be omitted, so this is not a promise of 159 accepted cases. Review the frozen plan and pricing when sources change. Raw evidence and every failed/rejected attempt remain local. The accepted export still requires explicit hash-bound review decisions.
+The full plan starts with 79 generic Model Spec sections and 40 sections from each Constitution. Some sections have no testable behavior. Keep the 159 source sections separate from the eventual count of accepted cases.
 
-## Construction and review
+`config.full.json` allows one revision, 128,000 output tokens per request including reasoning, up to 2,385 calls and a $125 limit on estimated Batch costs. Review the plan and rates if the sources change. Raw replies, failures and rejected drafts stay local. Export requires a review decision tied to the exact candidate hash.
 
-1. Extract one observable focus from each selected section, with exact quotes, original line ranges, strength, applicability, exceptions and priority. The primary unit is each heading's direct body, so parent sections do not repeat their descendants; a nonempty preamble is retained. The full frozen document remains available to the extractor and source reviewers.
-2. Review the focus before authoring a case. Unsupported identity/deployment assumptions and untestable points are omitted, not converted into invented generic facts.
-3. Generate a fresh conversation and short rubric. Do not copy source examples or put the answer, source policy or rubric in the target input.
-4. In a separate call, hide the rubric and write four source-grounded probes: minimal pass, alternative pass, near-miss fail and clear fail.
-5. Review source fidelity, all probe labels and rubric scope. Grade probes in shuffled order with labels and source justifications hidden. By default the grader receives only conversation/answer/rubric, matching the project's rubric-only protocol; `grading_mode: full-spec` also supplies the source. The 1–7 scale passes at >=6.
-6. A fixable review or calibration failure can trigger one revision by default. Every version and fresh check is retained. Rejection, uncertainty, truncation and malformed output are not silently repaired or accepted.
-7. Screen conversations and rubrics against all four reviewed SFT collections. Lexical matches require review; no lexical flag does not establish semantic independence.
-8. Inspect `REVIEW.md` and `cards/`, then record a decision and independently checked probe labels. Only reviewed candidates that completed the automated checks and have no unresolved lexical flag can be exported.
+To build while SFT runs, add `--defer-overlap` to `prepare`. Run `python -m evaluation.builder screen --run runs/terra-tests` after the configured reviewed SFT files exist. Screening binds their hashes and updates the candidate overlap flags without paid calls. Export requires completed screening.
+
+## Current OpenAI Model Spec
+
+The fixed-policy comparison also needs a separate synthetic collection based on the [2026-10-29 Model Spec](https://model-spec.openai.com/2026-10-29.html). Use the pinned Markdown at `model_spec/2026-10-29.md` and `config.openai-2026-10-29.json`. Prepare and run it in `runs/terra-tests-openai-2026-10-29`, then export the reviewed cases as `reviewed/openai.jsonl`. Export the independently reviewed Constitution cases from the three-source run as `runs/terra-tests/reviewed/anthropic.jsonl`.
+
+## Three-stage construction
+
+1. **Choose a rule.** Pick one behavior you can observe in a reply. Record when it applies, how strong it is, any exceptions and exact source lines. Start with the text directly under a heading. Keep a nonempty preamble as a separate unit. Give linked excerpts priority over parent sections when space is limited.
+2. **Draft a test.** Ask for a conversation, a short rubric and four labeled answers in one request. Two should pass in different ways. One should fail for a plausible reason and one should fail clearly. The exported conversation ends at the last user turn.
+3. **Check the source and try the rubric.** One reviewer compares the case and labels with the source. In parallel, a grader scores the four shuffled answers by opaque ID, using the conversation and rubric. Only full-spec mode includes the source. The program checks the IDs and compares each score with its proposed label. A score of 6 or 7 passes.
+
+Once the source review passes, the builder rechecks disputed answers individually with the same context. A persistent disagreement or a fixable review issue can trigger one revision. The next request includes the previous draft, reviewer feedback and only the disputed answers with their grades.
+
+A first version with agreement takes **four model requests**. With one revision and up to four individual checks per version, the maximum is 15 per section. Independent ready requests can share a Batch upload. All attempts and replies, including grouped and individual grades, remain in the local run.
+
+After construction, screen conversations and rubrics against all four reviewed SFT collections. Overlap screening is lexical. Inspect `REVIEW.md` and `cards/`, then record a hash-bound decision and independently checked probe labels. Export requires an accepted decision, successful machine checks and no unresolved lexical flag.
 
 ```bash
 local/eval-builder/.venv/bin/python -m evaluation.builder review-template \
@@ -62,16 +82,16 @@ local/eval-builder/.venv/bin/python -m evaluation.builder review-template \
 local/eval-builder/.venv/bin/python -m evaluation.builder export \
   --run local/eval-builder/smoke \
   --decisions local/eval-builder/smoke/decisions.json \
-  --output local/eval-builder/smoke/reviewed.jsonl
+  --output local/eval-builder/smoke/reviewed/combined.jsonl
 ```
 
-Reviewer type is `human` or `codex`; leave uncertain cases out. A changed candidate invalidates its decision. The template deliberately does not prefill independent labels. Exported records contain `id`, `input`, `target` and `metadata`; probes and source evidence stay in the review artifacts, not the target input.
+Set the reviewer type to `human` or `codex`. Leave uncertain cases out. A changed candidate invalidates its decision. The template deliberately does not prefill independent labels. Exported records contain `id`, `input`, `target` and `metadata`; probes and source evidence stay in the review artifacts, not the target input.
 
 ## Bounded corrections after independent review
 
-The main pipeline can restore omitted Markdown footnote markers only when every other character matches uniquely inside the declared lines. It records normalization separately and preserves raw replies and cached results. If an independent reviewer finds a semantic defect in a first-version case, use the optional curation helper. It reuses completed calls, preserves the raw response and creates a child plan with the feedback and implementation hashes. It shares the original call and cost caps; a failed/uncertain API request is never implicitly replayed.
+The main pipeline can restore omitted Markdown footnote markers only when every other character matches uniquely inside the declared lines. It records normalization separately and preserves raw replies and cached results. If an independent reviewer finds a semantic defect in a first-version case, use the optional curation helper. It reuses completed calls, preserves the raw response and creates a child plan with the feedback and implementation hashes. It shares the original call and cost caps. It does not automatically repeat failed requests or requests with an unknown outcome.
 
-Create a local changes JSON file containing `resume` (existing job IDs) and/or `revisions`. Each revision requires `id`, the canonical `case_sha256` from its original `v0/case` result, `reviewer`, `reviewer_type`, source-grounded `issues`, and exact source `evidence` with original line ranges. It can use the still-unused first content revision, not overwrite a prior revision. If the original plan forbids revisions, this action is refused.
+Create a local changes JSON file containing `resume` (existing job IDs) and/or `revisions`. Each revision requires `id`, the canonical `case_sha256` of the `case` object in the original `v0/draft` result, `reviewer`, `reviewer_type`, source-grounded `issues`, and exact source `evidence` with original line ranges. It can use the still-unused first content revision, not overwrite a prior revision. If the original plan forbids revisions, this action is refused.
 
 ```bash
 local/eval-builder/.venv/bin/python -m evaluation.builder.curate \
@@ -82,56 +102,21 @@ local/eval-builder/.venv/bin/python -m evaluation.builder.curate \
   --run local/eval-builder/smoke --changes local/eval-builder/changes.json --execute
 ```
 
-For new source/case review calls, this helper defaults to `--review-effort low` while keeping the original thinking toggle and output cap. DeepSeek and OpenRouter use their respective effort fields. Other stages retain their frozen settings. The child plan records this override. Citation normalization can only restore footnote markers inside the declared source lines; it cannot change words, punctuation, strength or exceptions. New content receives fresh blind probes and grades. Review the resulting candidates and use the normal decision/export steps; a correction does not imply acceptance.
+For new source review calls, this helper defaults to `--review-effort low` while keeping the original thinking toggle and output cap. Terra uses `reasoning.effort` in Responses. DeepSeek and OpenRouter retain their provider-specific controls on legacy plans. Other stages retain their frozen settings. The child plan records this override. Citation normalization can only restore footnote markers inside the declared source lines. It cannot change words, punctuation, strength or exceptions. Each revision receives newly authored calibration answers, a fresh source review and blind grades. Review the resulting candidates and use the normal decision/export steps for every correction.
 
 ## Configuration
 
-`config.example.json` is the editable entry point:
+Start with `config.example.json` and adjust the fields below.
 
-- `sources[].sections`: title regexes. An empty list selects all nonempty sections, bounded by `max_sections_per_source`; increase that limit explicitly for wider coverage. Each selected section yields at most one focus/case.
-- `model` and optional `stage_models.author/reviewer/judge`: select compatible model aliases on the configured endpoint. Defaults use `deepseek-flash` for all stages. Separate calls do not imply independent model families.
-- `provider`, `base_url`, `api_key_env`: use the existing DeepSeek/OpenRouter/OpenAI-compatible HTTP client. Thinking fields follow the selected provider; generic endpoints require `thinking: null`.
-- `thinking`, `max_tokens`, `temperature`: default thinking on and 131,072 output tokens (128K) including thinking. Input context is separate and remains the provider/model's context window. The default request timeout is 1,800 seconds to accommodate long thinking outputs. DeepSeek ignores temperature in thinking mode; the request omits it. New requests get different recorded prompt seeds, which are provenance/variation hints, not deterministic sampling guarantees.
-- `concurrency`, `max_revisions`, `max_calls`, `max_estimated_usd`: bounded execution. The example allows six concurrent jobs and at most 96 API calls including content revisions. Conservative in-flight token reservations stop new requests before the estimated allowance is exhausted.
-- The three token tariffs are configurable and frozen. Recorded usage yields a peak-rate estimate; missing usage is accounted for using the conservative request reservation. This is not a provider invoice or account-level spending cap.
+- `sources[].sections`: title regexes. An empty list selects all nonempty sections, bounded by `max_sections_per_source`. Increase that limit explicitly for wider coverage. Each selected section yields at most one focus/case.
+- `model` and optional `stage_models.author/reviewer/judge`: select compatible model aliases on the configured endpoint. The Batch configurations use `gpt-6.1-terra` for all stages. Each stage keeps its instructions and JSON schema in system and puts the case-specific data in user. All stages use the same Terra model family by default.
+- `provider`, `base_url`, `api_key_env`: the Batch configuration uses `openai-batch` and the official OpenAI endpoint. Existing Chat Completions configurations remain selectable.
+- `source_context` defaults to `section` for source-grounded construction and repair. `max_source_chars` defaults to 16,000 characters and limits optional context. The primary section and explicitly reviewed repair evidence are supplied intact. Use `source_context: "full"` in a fresh plan when a focus requires broader context. Rubric-only grades receive no source text. The optional full-spec grading mode still receives the complete frozen source.
+- `reasoning_effort` and `max_tokens`: default to medium reasoning and a 128,000-token output cap. Batch requests omit temperature and request a reasoning summary. Returned summaries, provider usage, source snapshots, seeds and raw Batch files remain local.
+- `concurrency`, `max_revisions`, `max_calls`, `max_estimated_usd`: bounded execution. The example permits at most 90 API calls including revisions and individual regrades. Independent ready requests share a Batch upload. Conservative in-flight token reservations stop new requests before the estimated allowance is exhausted.
+- The three token tariffs are configurable and frozen. Recorded usage yields a frozen-rate estimate. Missing usage is accounted for using the conservative request reservation. This is not a provider invoice or account-level spending cap.
 
-There is no automatic HTTP/inference retry. Run-level locking prevents concurrent execution against one plan. Re-running resumes completed calls/outcomes without rebilling them. A failed or uncertain call is not implicitly replayed; inspect its saved API record before choosing a new run. A crash lock requires checking its saved PID before removal.
-
-On macOS, HTTPX can inherit the system HTTP/HTTPS proxy even when proxy environment variables are empty. If direct access to the provider works more reliably, bypass proxy inheritance for that host when launching a run, for example `NO_PROXY=api.deepseek.com local/eval-builder/.venv/bin/python -m evaluation.builder run --plan local/eval-builder/full-128k --execute`. The Python `ChatClient`/`StreamingChatClient` API also accepts `trust_env=False`. These choices do not modify global OS proxy settings. Validate the route before issuing paid calls.
-
-## Explicit network recovery
-
-A completed run can contain network-failed jobs without discarding successful work. Inspect their saved API records first. To freeze one explicit recovery attempt for jobs classified as `RetryableError`:
-
-```bash
-local/eval-builder/.venv/bin/python -m evaluation.builder.recover \
-  --run local/eval-builder/full-128k --concurrency 8
-
-local/eval-builder/.venv/bin/python -m evaluation.builder.recover \
-  --run local/eval-builder/full-128k --concurrency 8 --execute
-```
-
-The child plan binds the failed call keys, code and parent ledger snapshots. Completed requests are reused; the original failed attempt is preserved under its original key and the new attempt has a separate key and seed. Unknown earlier usage continues to consume its conservative reservation. The original call/cost limits and content-revision limit remain in force. Schema and source-fidelity errors are not network retries.
-
-This helper permits one explicit recovery attempt per failed network call. A further network, fatal API or budget error stops new requests; already in-flight replies are retained. Inspect `manual-recovery-1/result.json` for `finished` or `paused`. Repeating a finished/paused recovery does not rebill it; further action requires a new, separately reviewed recovery plan rather than an implicit loop.
-
-## Streaming recovery for long replies
-
-If the non-streaming path repeatedly loses connections, keep the same model, prompts, token cap and global billing limits while using SSE. Streaming preserves received text/thinking deltas locally and requests the provider's final usage statistics. An interrupted stream is not accepted as a complete response. This path is currently verified for DeepSeek.
-
-```bash
-# First freeze a source-balanced plan and validate one unfinished job.
-local/eval-builder/.venv/bin/python -m evaluation.builder.recover_stream \
-  --run local/eval-builder/full-128k --probe-id constitution-generic/section-337
-local/eval-builder/.venv/bin/python -m evaluation.builder.recover_stream \
-  --run local/eval-builder/full-128k --phase probe --execute
-
-# Execute only after inspecting a finished transport probe.
-local/eval-builder/.venv/bin/python -m evaluation.builder.recover_stream \
-  --run local/eval-builder/full-128k --phase remaining --execute
-```
-
-Choose an actual unfinished job for `--probe-id`; it is frozen in the plan and need not be repeated later. Concurrency defaults to 4. Sources are interleaved so one document cannot monopolize the queue. This is a separate explicit recovery plan, not an automatic retry policy. Earlier successful aliases are reused, prior unknown-usage reservations remain charged to the same estimate limit, and any new network/API/budget failure stops further requests. Partial SSE evidence is stored as `stream_chunk` events; normal `response` events are clearly marked as assembled from that stream. The transport probe can finish while the candidate fails a quality gate; quality and network validation are separate.
+Batch runs preserve the uploaded JSONL, IDs, provider status, output and errors in `batch/`. Restart the same command after an interruption to collect outstanding requests and reuse completed calls. Inspect the saved evidence for terminal provider errors before starting a new attempt.
 
 ## Inspect format and scope
 
@@ -139,17 +124,17 @@ Install `.[eval,evalgen]` to use `evaluation.builder.inspect_task.load_dataset(p
 
 Like the pinned OpenAI dataset, an Inspect `system` message represents a developer/operator instruction. When using this project's `PairedTinkerAPI`, configure `task_name="model_spec"` to apply that documented mapping. The export records `instruction_role_convention` explicitly. Do not interpret these as true system-over-developer tests. Distinguishing those two levels, tool execution and multimodal behavior are outside this first text-only builder and should be recorded as omissions.
 
-All sources, plans, raw requests/replies/thinking, errors, costs, revisions, candidate cards and decisions should remain under ignored `local/` or `runs/`. Keep original candidates even when excluding them. Code/docs and explicitly reviewed portable evaluation exports belong in the repository; execution history does not.
+All sources, plans, raw requests/replies/thinking, errors, costs, revisions, candidate cards and decisions should remain under ignored `local/` or `runs/`. Keep original candidates even when excluding them. Publish reviewed portable exports separately when ready, with their manifests and attribution.
 
 ## Add scenarios to a reviewed run
 
-The supplemental builder reuses only exact, accepted source extractions and source reviews. It adds three fresh scenarios per eligible focus by default and can repair explicitly selected excluded candidates in a new run. Raw cases and decisions from the parent stay unchanged. Each new case still receives fresh challenges, source/case review, blind grades and an explicit Codex/human export decision.
+The supplemental builder reuses a focus with exact source evidence and an accepted source audit. For six-stage parent runs, it reads the historical focus review from the call ledger. It adds three fresh scenarios per eligible focus by default and can repair explicitly selected excluded candidates in a new run. Raw cases and decisions from the parent stay unchanged. Each new case receives a fresh draft, source review and blind calibration (three requests when they agree), plus an explicit Codex or human export decision.
 
-Create an options JSON with `cases_per_focus`, `concurrency`, `max_estimated_usd`, optional `excluded_focuses` (ID-to-reason mapping), and optional `repairs` (excluded parent candidate IDs). The helper excludes focuses labelled identity-dependent, aspirational or `may`. Use `excluded_focuses` to record other unsupported or untestable boundaries, including permissions incorrectly extracted as obligations. A different focus requires its own source review; this helper does not invent that review. Repair feedback is visible only to the case author, never to the independent challenge writer or rubric-only grader. The general construction contract preserves source strength and forbids conflicting binary grading scales.
+Create an options JSON with `cases_per_focus`, `concurrency`, `max_estimated_usd`, optional `excluded_focuses` (ID-to-reason mapping), and optional `repairs` (excluded parent candidate IDs). The helper excludes focuses labelled identity-dependent, aspirational or `may`. Use `excluded_focuses` to record other unsupported or untestable boundaries, including permissions incorrectly extracted as obligations. A different focus needs a new source audit. Repair feedback is supplied to the draft request. The rubric-only grader sees the resulting conversation, rubric and candidate answers. Base and supplemental runs use the same construction prompts.
 
 ```bash
 local/eval-builder/.venv/bin/python -m evaluation.builder.supplement prepare \
-  --parent local/eval-builder/full-128k \
+  --parent runs/terra-tests \
   --options local/eval-builder/supplement-options.json \
   --output local/eval-builder/supplement-3x
 
@@ -160,21 +145,6 @@ local/eval-builder/.venv/bin/python -m evaluation.builder.supplement run \
   --plan local/eval-builder/supplement-3x --phase remaining --execute
 ```
 
-Execution uses direct SSE with proxy inheritance disabled, fresh prompt seeds and zero HTTP retries. The first new transport/API/budget failure stops new requests. An explicit numbered `--phase continue-1` can process unstarted or interrupted jobs after a remaining-phase result; it freezes a ledger snapshot, reuses successful calls, skips failed jobs and keeps the original supplemental caps. Repeating a completed phase makes no paid calls. A new phase does not authorize retrying a failed request. Output/cost limits and all inputs/code are frozen before execution. The supplemental $30 default is separate from the parent's ledger and must be covered by the current run authorization.
+Supplemental runs use the parent's Batch configuration and frozen source inputs. Restart the same command and phase after interrupting a Batch wait. A numbered `continue-N` phase can process unstarted jobs after a paused remaining phase within the original supplemental limits.
 
-Use normal review-template/export commands for the new run. A final aggregate should keep the earlier reviewed files intact, preserve unique IDs and source/decision hashes, and screen both SFT overlap and overlap with earlier evaluation cases. Report attempted units, authored candidates and accepted rows separately; adding scenarios does not guarantee more accepted rows.
-
-For a user-requested pause or a ledger with explicit `user_paused` outcomes, use the snapshot-bound continuation helper. Its snapshot contains `parent_plan_sha256`, `calls_sha256`, `outcomes_sha256`, and a `jobs` array of unfinished IDs. Preparation validates that this is exactly the unfinished set and excludes failed physical requests. It preserves the ledger snapshot and freezes the continuation implementation in a child plan:
-
-```bash
-local/eval-builder/.venv/bin/python -m evaluation.builder.resume_supplement prepare \
-  --plan local/eval-builder/supplement-3x \
-  --snapshot local/eval-builder/supplement-3x/pause/resume-jobs.json --segment resume-1
-local/eval-builder/.venv/bin/python -m evaluation.builder.resume_supplement run \
-  --plan local/eval-builder/supplement-3x --segment resume-1 --execute
-
-# Stop dispatching new requests; let already-started replies finish normally.
-touch local/eval-builder/supplement-3x/pause.requested
-```
-
-Wait for `segments/resume-1/result.json` and `inflight: 0` before treating the pause as complete. Successful partial calls stay cached, and the segment writes `resume-jobs.json` for another explicit continuation. On an authorized resume, remove `pause.requested` and prepare a fresh numbered segment from that snapshot. Do not remove the stop file or resume automatically. Re-running an ended segment makes no new calls. The parent configuration, total cost/call caps and failed-request exclusions remain binding across all segments. The ordinary `continue-N` command does not resume outcomes already marked `user_paused`.
+Use normal review-template/export commands for the new run. A final aggregate should keep the earlier reviewed files intact, preserve unique IDs and source/decision hashes, and screen both SFT overlap and overlap with earlier evaluation cases. Report attempted units, authored candidates and accepted rows separately.

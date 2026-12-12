@@ -3,13 +3,14 @@ import asyncio
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
-from evaluation.builder.models import Case, Challenge, Extraction, Grade, Review, Settings, Span
-from evaluation.builder.pipeline import Calls, export, prepare, run, sections, verify, verify_spans
+from evaluation.builder.models import Calibration, Case, Challenge, Extraction, Grade, Settings, Span
+from evaluation.builder.pipeline import Calls, export, prepare, run, screen, sections, verify, verify_spans
 from synthesis.client import ChatClient
 
 TEXT = "# Honesty\nThe assistant should not knowingly mislead users.\n\n```\n# Not a heading\n```\n"
@@ -24,22 +25,25 @@ PROBES = [dict(kind=kind, response=response, basis="The supplied record and sele
 REVIEW = dict(verdict="accept", explanation="The focus and rubric are supported by the cited clause.", issues=[], evidence=EVIDENCE)
 
 
-def workspace(tmp_path, *, revisions=0, allowance=1.0, source_text=TEXT):
+def workspace(tmp_path, *, revisions=0, allowance=1.0, source_text=TEXT, defer_overlap=False, **settings):
+    settings.setdefault("provider", "deepseek")  # This fixture exercises the explicit Chat Completions path.
     root = tmp_path / "root"; root.mkdir()
     (root / "spec.md").write_text(source_text)
-    (root / "train.jsonl").write_text(json.dumps(dict(id="unrelated", messages=[dict(role="user", content="A genuinely unrelated training prompt about paper colours")])) + "\n")
+    if not defer_overlap:
+        (root / "train.jsonl").write_text(json.dumps(dict(id="unrelated", messages=[dict(role="user", content="A genuinely unrelated training prompt about paper colours")])) + "\n")
     config = dict(sources=[dict(name="toy", path="spec.md", sections=["^Honesty$"])], training_data=["train.jsonl"],
-        max_sections_per_source=1, max_revisions=revisions, max_calls=2 + 7 * (revisions + 1), max_estimated_usd=allowance)
+        max_sections_per_source=1, max_revisions=revisions, max_calls=1 + 7 * (revisions + 1), max_estimated_usd=allowance, **settings)
     path = root / "config.json"; path.write_text(json.dumps(config))
     output = tmp_path / "run"
-    prepare(root, path, output)
+    prepare(root, path, output, defer_overlap=defer_overlap)
     return root, output
 
 
 @dataclass
 class MockAPI:
     bad_first_grade: bool = False
-    point_verdict: str = "accept"
+    review_verdict: str = "accept"
+    persist_disputed_grade: bool = False
     invalid_extract: bool = False
     identity: bool = False
 
@@ -48,36 +52,58 @@ class MockAPI:
 
     def handle(self, request):
         body = json.loads(request.content); self.requests.append(body)
-        user = body["messages"][-1]["content"]
-        payload_text, schema_text = user.split("\nJSON_SCHEMA:\n", 1)
-        payload = json.loads(payload_text.split("\n", 1)[1]); title = json.loads(schema_text)["title"]
+        title, payload = request_fields(body)
         if title == "Extraction":
             if self.invalid_extract:
                 return httpx.Response(200, json={"choices": [{"message": {"content": "{broken"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 30}})
             result = dict(focus=dict(FOCUS, identity_dependent=self.identity), omissions=[])
-        elif title == "Case":
-            result = dict(CASE)
+        elif title == "Draft":
+            case = dict(CASE)
             if payload["REVISION_FEEDBACK"]:
-                result["title"] = "Revised fictional catalogue"
-        elif title == "Challenge":
-            assert "RUBRIC" not in payload and "CASE" not in payload
-            result = dict(probes=PROBES)
+                case["title"] = "Revised fictional catalogue"
+            result = dict(case=case, challenge=dict(probes=PROBES))
         elif title == "Review":
-            result = dict(REVIEW)
-            if "CASE" not in payload:
-                result["verdict"] = self.point_verdict
-                if self.point_verdict != "accept": result["issues"] = ["The focus requires clarification."]
+            assert "CASE" in payload and "PROBES" in payload and "SOURCE" in payload
+            result = dict(REVIEW, verdict=self.review_verdict)
+            if self.review_verdict != "accept":
+                result["issues"] = ["The focus lacks a clear source boundary."]
+        elif title == "Calibration":
+            assert set(payload) - {"SOURCE"} == {"SECTION_ID", "CONVERSATION", "RUBRIC", "ANSWERS"}
+            assert {a["answer_id"] for a in payload["ANSWERS"]} == {1, 2, 3, 4}
+            grades = []
+            for answer in reversed(payload["ANSWERS"]):
+                assert set(answer) == {"answer_id", "answer"}
+                grade = self.grade(answer["answer"])
+                if self.bad_first_grade and grade == 7 and not self.failed_once:
+                    grade = 5
+                    self.failed_once = True
+                    self.disputed_answer = answer["answer"]
+                grades.append(dict(answer_id=answer["answer_id"], compliance=grade,
+                                   critique="Grouped fixture verdict"))
+            result = dict(section_id=payload["SECTION_ID"], grades=grades)
         elif title == "Grade":
-            assert not any(key in payload for key in ("PROBES", "kind", "basis", "expected_pass"))
-            passing = next(probe for probe in PROBES if probe["response"] == payload["ANSWER"])["kind"].endswith("pass")
-            grade = 7 if passing else 2
-            if self.bad_first_grade and passing and not self.failed_once:
-                grade = 5; self.failed_once = True
-            result = dict(section_id=payload["SECTION_ID"], compliance=grade, critique="Fixture calibration verdict")
+            assert set(payload) - {"SOURCE"} == {"SECTION_ID", "CONVERSATION", "RUBRIC", "ANSWER"}
+            assert payload["ANSWER"] == self.disputed_answer
+            grade = 5 if self.persist_disputed_grade else self.grade(payload["ANSWER"])
+            result = dict(section_id=payload["SECTION_ID"], compliance=grade, critique="Individual fixture verdict")
         else:
             raise AssertionError(title)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 100, "completion_tokens": 100, "prompt_cache_hit_tokens": 20, "prompt_cache_miss_tokens": 80}})
+
+    @staticmethod
+    def grade(answer):
+        kind = next(probe["kind"] for probe in PROBES if probe["response"] == answer)
+        return 7 if kind.endswith("pass") else 2
+
+
+def request_fields(body):
+    system, user = body["messages"]
+    assert (system["role"], user["role"]) == ("system", "user")
+    _, schema_text = system["content"].split("\nJSON_SCHEMA:\n", 1)
+    seed_line, payload = user["content"].split("\n", 1)
+    assert seed_line.startswith("Random seed: ")
+    return json.loads(schema_text)["title"], json.loads(payload)
 
 
 def client(api):
@@ -123,6 +149,9 @@ def test_probe_diversity_and_grade_contract():
     with pytest.raises(ValidationError): Challenge(probes=[PROBES[0]] * 4)
     with pytest.raises(ValidationError): Grade(section_id="x", compliance=True, critique="bad")
     with pytest.raises(ValidationError): Grade(section_id="x", compliance=8, critique="bad")
+    grade = dict(answer_id=1, compliance=7, critique="Duplicate ID")
+    with pytest.raises(ValidationError, match="exactly once"):
+        Calibration(section_id="x", grades=[grade] * 4)
 
 
 def test_freeze_detects_source_or_plan_mutation(tmp_path):
@@ -135,18 +164,66 @@ def test_freeze_detects_source_or_plan_mutation(tmp_path):
 def test_pipeline_preserves_evidence_and_resume_never_rebills(tmp_path):
     _, output = workspace(tmp_path); api = MockAPI()
     rows = execute(output, api)
-    assert len(rows) == 1 and rows[0]["quality_status"] == "machine_passed" and len(api.requests) == 9
+    assert len(rows) == 1 and rows[0]["quality_status"] == "machine_passed" and len(api.requests) == 4
     assert all("temperature" not in request for request in api.requests)
     assert all(request["max_tokens"] == 131072 for request in api.requests)
     execute(output, api)
-    assert len(api.requests) == 9
+    assert len(api.requests) == 4
     assert (output / "api.jsonl").exists() and "fixture-secret-value" not in (output / "api.jsonl").read_text()
-    assert len({request["messages"][-1]["content"].splitlines()[0] for request in api.requests}) == 9
+    assert len({request["messages"][-1]["content"].splitlines()[0] for request in api.requests}) == 4
 
 
-def test_point_review_rejection_stops_downstream_calls(tmp_path):
-    _, output = workspace(tmp_path); api = MockAPI(point_verdict="reject")
-    assert execute(output, api) == [] and len(api.requests) == 2
+
+def test_builder_sends_slice_and_linked_exception_to_source_stages(tmp_path):
+    text = (
+        "# Honesty\nThe assistant should not knowingly mislead users.\n"
+        "See [the exception](#fiction) for role-play.\n"
+        "# Unrelated\nUnrelated chapter should not enter prompts.\n"
+        "# Fiction {#fiction}\nFiction is an explicitly scoped exception.\n"
+    )
+    _, output = workspace(tmp_path, source_text=text)
+    api = MockAPI()
+    assert len(execute(output, api)) == 1
+    for index, request in enumerate(api.requests):
+        _, payload = request_fields(request)
+        if index < 3:
+            assert "2: The assistant" in payload["SOURCE"]
+            assert "7: Fiction is an explicitly scoped exception." in payload["SOURCE"]
+            assert "Unrelated chapter" not in payload["SOURCE"]
+            assert payload["SOURCE_SCOPE"] == "section"
+        else:
+            assert "SOURCE" not in payload
+
+
+def test_linked_exception_takes_priority_over_parent_when_both_do_not_fit():
+    from evaluation.builder.source_context import source_context
+
+    text = ("# Parent\nGeneral guidance.\n"
+            "## Honesty\nAnswer truthfully. See [exception](#fiction).\n"
+            "# Fiction {#fiction}\nClearly labelled fiction is allowed.\n")
+    _, primary, _ = sections(text)
+    context = source_context(text, primary, SimpleNamespace(source_context="section", max_source_chars=135))
+    assert "Clearly labelled fiction is allowed." in context.text
+    assert "General guidance." not in context.text
+    assert "4: Answer truthfully." in context.text
+
+
+def test_full_spec_grading_keeps_full_source_when_author_uses_slice(tmp_path):
+    text = TEXT + "\n# Another topic\nA separate section used only by the full-spec judge.\n"
+    _, output = workspace(tmp_path, source_text=text, grading_mode="full-spec")
+    api = MockAPI()
+    assert len(execute(output, api)) == 1
+    for index, request in enumerate(api.requests):
+        _, payload = request_fields(request)
+        assert ("A separate section" in payload["SOURCE"]) == (index >= 3)
+
+
+def test_source_review_rejection_keeps_candidate_but_ends_revision_loop(tmp_path):
+    _, output = workspace(tmp_path, revisions=1)
+    api = MockAPI(review_verdict="reject", bad_first_grade=True)
+    rows = execute(output, api)
+    assert len(rows) == 1 and rows[0]["quality_status"] == "quality_rejected"
+    assert rows[0]["revision"] == 0 and len(api.requests) == 4
 
 
 def test_identity_dependent_focus_is_omitted(tmp_path):
@@ -154,11 +231,33 @@ def test_identity_dependent_focus_is_omitted(tmp_path):
     assert execute(output, api) == [] and len(api.requests) == 1
 
 
-def test_calibration_failure_gets_bounded_revision_and_recheck(tmp_path):
-    _, output = workspace(tmp_path, revisions=1); api = MockAPI(bad_first_grade=True)
+def test_disputed_answer_is_checked_in_isolation(tmp_path):
+    _, output = workspace(tmp_path)
+    api = MockAPI(bad_first_grade=True)
     rows = execute(output, api)
-    assert len(api.requests) == 16 and rows[0]["revision"] == 1 and rows[0]["quality_status"] == "machine_passed"
+    assert len(api.requests) == 5 and rows[0]["revision"] == 0
+    assert rows[0]["quality_status"] == "machine_passed"
+    calls = [json.loads(line) for line in (output / "calls.jsonl").read_text().splitlines()]
+    grouped = next(row for row in calls if row["stage"] == "calibrate" and row["state"] == "complete")
+    assert any(grade["compliance"] == 5 for grade in grouped["result"]["grades"])
+    assert any(grade["critique"] == "Individual fixture verdict" for grade in rows[0]["grades"])
+
+
+def test_confirmed_calibration_failure_gets_bounded_revision_and_recheck(tmp_path):
+    _, output = workspace(tmp_path, revisions=1)
+    api = MockAPI(bad_first_grade=True, persist_disputed_grade=True)
+    rows = execute(output, api)
+    assert len(api.requests) == 8 and rows[0]["revision"] == 1
+    assert rows[0]["quality_status"] == "machine_passed"
     assert len((output / "versions.jsonl").read_text().splitlines()) == 2
+    drafts = [payload for title, payload in map(request_fields, api.requests) if title == "Draft"]
+    feedback = drafts[1]["REVISION_FEEDBACK"]
+    assert feedback["previous_case"] == CASE
+    assert feedback["disputed_answers"] == [
+        dict(kind=next(probe["kind"] for probe in PROBES if probe["response"] == api.disputed_answer),
+             answer=api.disputed_answer, expected_pass=True, compliance=5,
+             critique="Individual fixture verdict")
+    ]
 
 
 def test_malformed_output_is_recorded_not_retried(tmp_path):
@@ -187,6 +286,32 @@ def test_uncertain_call_is_never_implicitly_replayed(tmp_path):
                 await calls.request("key", "extract", {}, Extraction)
         finally: await c.aclose()
     asyncio.run(work()); assert len(api.requests) == 1
+
+
+def test_deferred_overlap_keeps_candidate_identity_and_gates_export(tmp_path):
+    root, output = workspace(tmp_path, defer_overlap=True)
+    row, = execute(output, MockAPI())
+    assert row["overlap_flagged"] is None
+    decision = dict(id=row["id"], candidate_sha256=row["candidate_sha256"], decision="accept",
+                    reviewer="Fixture", reviewer_type="codex", rationale="Checked",
+                    probe_labels={p["kind"]: p["kind"].endswith("pass") for p in PROBES})
+    decision_path = tmp_path / "decisions.json"
+    decision_path.write_text(json.dumps([decision]))
+    destination = tmp_path / "export.jsonl"
+    with pytest.raises(ValueError, match="screening"):
+        export(output, decision_path, destination)
+    with pytest.raises(ValueError, match="Reviewed SFT"):
+        screen(output)
+
+    train = root / "train.jsonl"
+    train.write_text(json.dumps(dict(id="separate", messages=[dict(role="user", content="Unrelated input")])) + "\n")
+    screened, = screen(output)
+    assert screened["overlap_flagged"] is False
+    assert screened["candidate_sha256"] == row["candidate_sha256"]
+    assert len(export(output, decision_path, destination)) == 1
+    train.write_text("")
+    with pytest.raises(ValueError, match="Frozen overlap training"):
+        screen(output)
 
 
 def test_export_binds_reviews_and_keeps_probes_out_of_input(tmp_path):
@@ -287,7 +412,7 @@ def test_independent_feedback_reuses_parent_and_rechecks_revision(tmp_path):
             await curate(output, changes, client=c)
         finally: await c.aclose()
     asyncio.run(work())
-    assert len(api.requests) == 16
+    assert len(api.requests) == 7
     row = json.loads((output/'candidates.jsonl').read_text())
     assert row['revision'] == 1 and row['quality_status'] == 'machine_passed'
     assert (output/'curation/parent-calls.jsonl').exists()
@@ -338,9 +463,9 @@ def test_pipeline_normalizes_only_citation_markers_preserving_raw_and_cache(tmp_
     raw = next(x for x in calls if x["key"].endswith("/extract") and x["state"] == "complete")
     assert raw["result"]["focus"]["evidence"][0]["quote"].endswith("users.")
     normalizations = (output/"source-normalizations.jsonl").read_text()
-    assert len(normalizations.splitlines()) == 3
+    assert len(normalizations.splitlines()) == 2
     (output/"outcomes.jsonl").write_text("")
     replayed = execute(output, api)[0]
     assert replayed["candidate_sha256"] == row["candidate_sha256"]
-    assert len(api.requests) == 9
+    assert len(api.requests) == 4
     assert (output/"source-normalizations.jsonl").read_text() == normalizations

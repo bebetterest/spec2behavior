@@ -60,7 +60,15 @@ def test_each_excerpt_gets_one_candidate_with_traceable_seed(tmp_path, name, pay
     seeds = [request.generation_seed for request in client.requests]
     assert len(set(seeds)) == 2
     for request in client.requests:
-        assert request.messages[0]["content"].startswith(f"Random seed: {request.generation_seed}\n\n")
+        system, user = request.messages
+        assert (system["role"], user["role"]) == ("system", "user")
+        assert user["content"].startswith(f"Random seed: {request.generation_seed}\n")
+        payload = json.loads(user["content"].split("\n", 1)[1])
+        expected_fields = {"source", "task"}
+        if name != "reflection":
+            expected_fields.add("scenario_hint")
+        assert set(payload) == expected_fields
+        assert set(payload["source"]) == {"title", "ancestors", "text"}
     jobs = [json.loads(line) for line in (output / "jobs.jsonl").read_text().splitlines()]
     assert {job["generation_seed"] for job in jobs} == set(seeds)
     for job in jobs:
@@ -106,10 +114,12 @@ def test_rule_examples_run_writes_generate_and_act(tmp_path: Path):
 
     asyncio.run(scenario())
     request = client.requests[0]
-    prompt = request.messages[0]["content"]
-    assert "Follow the rule." in prompt
-    assert "Write 2 pairs." in prompt
-    assert str(source) not in prompt
+    system, user = request.messages
+    payload = json.loads(user["content"].split("\n", 1)[1])
+    assert payload["source"]["text"] == "Follow the rule."
+    assert "Write 2 pairs." in payload["task"]
+    assert "Follow the rule." not in system["content"]
+    assert str(source) not in user["content"]
     assert request.extra["response_format"]["type"] == "json_object"
     assert request.temperature == 0.4
     rows = [

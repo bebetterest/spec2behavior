@@ -9,6 +9,7 @@ from typing import Any
 from training.checkpoints import load_run_info, write_run_info
 from training.data import SFTPlan, SFTSettings, plan_sft, recorded_data, write_combined_jsonl
 from training.infer import require_api_key, require_cookbook
+from training.inkling import is_mini_model
 
 
 def describe(plan: SFTPlan, renderer: str | None) -> str:
@@ -89,6 +90,8 @@ def run_sft(settings: SFTSettings, dataset_builder: Any = None) -> SFTPlan:
     object Tinker accepts as ``train.Config.dataset_builder``.
     """
 
+    if is_mini_model(settings.model):
+        raise ValueError("Use python -m training.reference for Inkling-2-Mini and its verified H200k tokenizer.")
     plan = plan_sft(settings)
     require_cookbook()
     require_api_key()

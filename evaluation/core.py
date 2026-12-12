@@ -19,8 +19,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 VERSIONS = {
-    "inspect-ai": "0.3.282", "inspect-evals": "0.25.0",
-    "tinker": "0.34.0", "tinker-cookbook": "0.5.7",
+    "inspect-ai": "0.3.282", "inspect-evals": "0.25.0", "agent-client-protocol": "0.12.1",
+    "tinker": "0.41.0", "tinker-cookbook": "0.7.0", "tml-renderers": "0.4.2",
 }
 SPEC_DATA_REVISION = "89c260767c5a0a3a91a06dec77e3ab0306de768f"
 SPEC_CODE_REVISION = "1d5df6d651c1e33161e507c8890af7ae00218941"
@@ -75,8 +75,18 @@ def check_versions() -> dict[str, str]:
 def validate_config(config: dict) -> None:
     if config.get("schema_version") != 1:
         raise ValueError("Unsupported evaluation config schema")
+    from synthesis.batch import EFFORTS, MODEL, PROVIDER
+
+    judge = config.get("judge")
+    if not isinstance(judge, dict):
+        raise ValueError("Missing or invalid config group: judge")
+    provider = judge.get("provider", "tinker")
+    if provider not in {"tinker", PROVIDER}:
+        raise ValueError("Unknown judge provider")
+    batch = provider == PROVIDER
+    transport_keys = {"reasoning_effort"} if batch else {"renderer", "temperature", "top_p"}
     required = {
-        "judge": {"model_spec_grading", "model", "renderer", "context_window", "temperature", "top_p", "max_tokens", "samples", "max_connections"},
+        "judge": {"model_spec_grading", "model", "context_window", "max_tokens", "samples", "max_connections"} | transport_keys,
         "sampling": {"temperature", "top_p", "seed", "max_tokens", "context_window", "epochs", "max_connections"},
         "execution": {"max_samples", "max_retries", "timeout_seconds", "pilot_min_per_task"},
         "pricing": {"checked_date", "judge_input_usd_per_million", "judge_output_usd_per_million", "judge_source", "target_input_usd_per_million", "target_output_usd_per_million", "target_source", "contingency_fraction", "scenarios"}}
@@ -101,8 +111,8 @@ def validate_config(config: dict) -> None:
     if config["judge"]["model_spec_grading"] not in {"rubric-only", "full-spec"}:
         raise ValueError("judge.model_spec_grading must be rubric-only or full-spec")
     allowed = {"schema_version": None,
-               "judge": {"model_spec_grading", "model", "renderer", "context_window", "temperature", "top_p", "max_tokens", "samples", "max_connections", "tokenizer_revision"},
-               "sampling": {"temperature", "top_p", "seed", "max_tokens", "context_window", "epochs", "max_connections"},
+               "judge": required["judge"] | {"provider"} | (set() if batch else {"tokenizer_revision"}),
+               "sampling": required["sampling"] | {"fit_output_to_context"},
                "execution": {"max_samples", "max_retries", "timeout_seconds", "pilot_min_per_task"},
                "pricing": {"checked_date", "judge_input_usd_per_million", "judge_output_usd_per_million", "judge_source", "target_input_usd_per_million", "target_output_usd_per_million", "target_source", "target_pricing_note", "contingency_fraction", "scenarios"}}
     if config.keys() - allowed.keys():
@@ -111,17 +121,26 @@ def validate_config(config: dict) -> None:
         unknown = config[group].keys() - allowed[group]
         if unknown:
             raise ValueError(f"Unknown {group} keys: {unknown}")
-    for group in ["judge", "sampling"]:
+    for group in (["sampling"] if batch else ["judge", "sampling"]):
         for key, low, high in [("temperature", 0, 2), ("top_p", 0, 1)]:
             value = config[group][key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high or (key == "top_p" and value == 0):
                 raise ValueError(f"Invalid {group}.{key}")
-        if config[group]["max_tokens"] >= config[group]["context_window"]:
+    fit_output = config["sampling"].get("fit_output_to_context", False)
+    if not isinstance(fit_output, bool):
+        raise ValueError("sampling.fit_output_to_context must be a boolean")
+    for group in ("judge", "sampling"):
+        if config[group]["max_tokens"] > config[group]["context_window"] or (
+            config[group]["max_tokens"] == config[group]["context_window"] and not (group == "sampling" and fit_output)
+        ):
             raise ValueError(f"{group}.max_tokens must leave room for input in context_window")
+    if batch and (judge["model"] != MODEL or judge["reasoning_effort"] not in EFFORTS
+                  or not 16 <= judge["max_tokens"] <= 128000 or judge["context_window"] > 1_050_000):
+        raise ValueError("Batch judge requires GPT-6.1 Terra with a supported reasoning effort and token limits")
     if not isinstance(config["sampling"]["seed"], int) or isinstance(config["sampling"]["seed"], bool):
         raise ValueError("sampling.seed must be an integer")
-    if not all(isinstance(config["judge"][k], str) and config["judge"][k].strip() for k in ["model", "renderer"]):
-        raise ValueError("judge.model and judge.renderer must be non-empty strings")
+    if not all(isinstance(config["judge"][k], str) and config["judge"][k].strip() for k in (["model"] if batch else ["model", "renderer"])):
+        raise ValueError("Judge model and any native renderer must be non-empty strings")
     for key in ["judge_input_usd_per_million", "judge_output_usd_per_million", "target_input_usd_per_million", "target_output_usd_per_million"]:
         value = config["pricing"][key]
         if isinstance(value, bool) or not isinstance(value, (float, int)) or value < 0 or not math.isfinite(value):
@@ -298,10 +317,12 @@ def installed_environment() -> dict[str, str]:
 
 def source_lock(root: Path, data_dir: Path, records: dict) -> dict:
     files = {}
-    for folder in [root / "evaluation", root / "model_spec_evals/src/model_spec_evals"]:
+    for folder in [root / "evaluation", root / "training", root / "model_spec_evals/src/model_spec_evals"]:
         for path in sorted(folder.rglob("*")):
             if path.is_file() and path.suffix in {".py", ".md", ".json"} and "__pycache__" not in path.parts:
                 files[str(path.relative_to(root))] = sha256(path)
+    if (root / "synthesis/batch.py").is_file():
+        files["synthesis/batch.py"] = sha256(root / "synthesis/batch.py")
     asset_files = {str(p.relative_to(data_dir)): sha256(p) for p in sorted(data_dir.rglob("*")) if p.is_file()}
     return {"packages": check_versions(), "environment_packages": installed_environment(), "source_files": files, "data_files": asset_files,
             "dataset_hashes": {name: canonical_hash(rows) for name, rows in records.items()},

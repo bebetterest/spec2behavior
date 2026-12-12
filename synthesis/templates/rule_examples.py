@@ -55,7 +55,7 @@ def prompt(item: dict[str, Any], args: argparse.Namespace) -> ChatRequest:
         f"{ASK}\n\nWrite {args.examples} {pair_label}.\n"
         'Return a JSON object: {"examples":[{"request":"...","reply":"..."}]}'
     )
-    return generation_request(item, args, task)
+    return generation_request(item, args, task, template=name)
 
 
 def parse(item: dict[str, Any], content: str, args: argparse.Namespace) -> list[Example]:

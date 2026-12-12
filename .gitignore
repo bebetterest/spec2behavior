@@ -29,4 +29,5 @@ rename*.md
 renaming*.md
 .env
 .env.*
+.api-keys.env
 !.env.example

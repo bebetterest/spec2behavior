@@ -15,6 +15,10 @@ from typing import Protocol
 
 from synthesis.io import append_jsonl, drop_incomplete_tail, load_ids
 
+from training.inkling import (
+    RENDERER as INKLING_RENDERER, checkpoint_run_id, generation_kwargs,
+    is_mini_model, mini_tokenizer, verify_mini_checkpoint,
+)
 from training.prompts import InferJob
 
 
@@ -177,11 +181,9 @@ def require_cookbook() -> None:
 
 def require_api_key() -> None:
     import os
-    from dotenv import load_dotenv
 
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
     if not os.environ.get("TINKER_API_KEY"):
-        raise RuntimeError("Set TINKER_API_KEY in the environment or checkout .env before training or inference.")
+        raise RuntimeError("Set TINKER_API_KEY in the worker environment before training or inference.")
 
 
 async def open_sampler(
@@ -209,6 +211,13 @@ async def open_sampler(
     service = tinker.ServiceClient(base_url=base_url) if base_url else tinker.ServiceClient()
     if model_path:
         client = await service.create_sampling_client_async(model_path=model_path)
+        base_model = client.get_base_model()
+        if is_mini_model(base_model):
+            model = base_model
+            listed = await service.create_rest_client().list_checkpoints(checkpoint_run_id(model_path))
+            verify_mini_checkpoint(listed.checkpoints, model_path, "sampler")
+        else:
+            model = model or base_model
     else:
         if not model:
             raise RuntimeError("Pass --model to sample a base model.")
@@ -218,7 +227,16 @@ async def open_sampler(
         if not model:
             raise RuntimeError("Pass --renderer or --model so the chat template is known.")
         name = get_recommended_renderer_name(model)
-    tokenizer = client.get_tokenizer()
+    if is_mini_model(model):
+        if name != INKLING_RENDERER:
+            raise ValueError(f"Inkling-2-Mini requires renderer {INKLING_RENDERER}")
+        tokenizer = mini_tokenizer(model)
+    elif name == INKLING_RENDERER:
+        from tinker_cookbook.tokenizer_utils import get_tokenizer
+
+        tokenizer = get_tokenizer(model)
+    else:
+        tokenizer = client.get_tokenizer()
     renderer = get_renderer(name, tokenizer, model_name=model)
     params = tinker.SamplingParams(
         max_tokens=max_tokens,
@@ -228,7 +246,8 @@ async def open_sampler(
 
     class _Sampler:
         async def complete(self, messages: list[dict[str, str]]) -> Completion:
-            prompt = renderer.build_generation_prompt(messages)
+            rendered_messages, options = generation_kwargs(name, messages)
+            prompt = renderer.build_generation_prompt(rendered_messages, **options)
             result = await client.sample_async(prompt=prompt, num_samples=1, sampling_params=params)
             sequence = result.sequences[0]
             message, termination = renderer.parse_response(sequence.tokens)

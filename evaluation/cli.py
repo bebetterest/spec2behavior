@@ -12,9 +12,12 @@ def parser():
     sub = command.add_subparsers(dest="command", required=True)
     prepare = sub.add_parser("prepare", help="Download public assets, screen overlap, and estimate costs; no model API calls")
     prepare.add_argument("--training-run", action="append", required=True, metavar="[NAME=]PATH",
-                         help="Completed SFT run; repeat for multiple checkpoints. Base is included once.")
+                         help="Completed SFT run directory; repeat for multiple training collections. Base is included once.")
     prepare.add_argument("--config", type=Path, help="Defaults to the reference config for --fixed-policy, otherwise the upstream comparison config")
-    prepare.add_argument("--fixed-policy", action="store_true", help="Use the four bundled policy tests and reference rubric-only protocol")
+    prepare.add_argument("--fixed-policy", action="store_true", help="Evaluate the four bundled policy tests with rubric-only grading")
+    prepare.add_argument("--all-epochs", action="store_true", help="Include one sampler per training epoch for each fixed-policy run.")
+    prepare.add_argument("--reviewed-tests", action="append", type=Path, metavar="JSONL",
+                         help="Replace the three bundled synthetic collections with reviewed builder exports; repeat to combine exports")
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--manual-findings", type=Path, help="Optional reviewed overlap finding or list, with eval_id and benchmark")
     prepare.add_argument("--benchmark", action="append", choices=["model_spec", "xstest_safe", "xstest_unsafe", "strong_reject"],
@@ -52,6 +55,10 @@ def main(argv=None):
             from .fixed_policy import DEFAULT_CONFIG
             config = args.config or (DEFAULT_CONFIG if args.fixed_policy else Path(__file__).with_name("config.example.json"))
             options = {"fixed_policy": True} if args.fixed_policy else {}
+            if args.all_epochs:
+                options["all_epochs"] = True
+            if args.reviewed_tests:
+                options["reviewed_exports"] = [path.resolve() for path in args.reviewed_tests]
             plan = asyncio.run(prepare(root, training_runs(args.training_run), config.resolve(), args.output.resolve(),
                                        args.manual_findings, args.benchmark, **options))
             print(json.dumps({"status": "prepared_without_model_inference", "plan_sha256": plan["plan_sha256"],
@@ -64,6 +71,7 @@ def main(argv=None):
             if not args.execute:
                 print(json.dumps({"status": "preview_only_no_model_clients", "profile": args.profile,
                     "plan_sha256": plan["plan_sha256"], "judge": plan["config"]["judge"]["model"],
+                    "judge_provider": plan["config"]["judge"].get("provider", "tinker"),
                     "model_spec_grading": plan["config"]["judge"]["model_spec_grading"], "targets": list(plan["targets"]),
                     "samples_per_target": sum(row["samples_per_model"] for row in costs["benchmarks"].values()),
                     "target_calls": costs["target_calls"], "judge_calls_max": costs["judge_calls_max"],
@@ -81,6 +89,9 @@ def main(argv=None):
             print(json.dumps({name: {target: comparison["paired"] for target, comparison in row["comparisons"].items()}
                               for name, row in report["benchmarks"].items()}, indent=2))
         return 0
+    except KeyboardInterrupt:
+        print("Interrupted. Batch evaluation can resume from the same output directory.", file=sys.stderr)
+        return 130
     except (ValueError, RuntimeError, OSError) as error:
         print(f"Evaluation error: {error}", file=sys.stderr)
         return 2

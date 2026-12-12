@@ -1,137 +1,182 @@
-"""Offline reference-training checks; model calls are replaced by a fake service."""
+"""Resume regression for the serial Inkling worker."""
 
-from argparse import Namespace
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from evaluation.core import sha256, write_json
 from training import reference
 from training.checkpoints import load_checkpoints
-from training.cli import _resolve_target
+from training.inkling import MINI_PROBE_IDS, MINI_PROBE_TEXT, MINI_TOKENIZER
 
 
-@pytest.mark.parametrize("options,epochs,interval", [([], 10, 1), (["--epochs", "3", "--save-every-epochs", "0"], 3, 0)])
-def test_reference_preview_defaults_and_overrides(tmp_path, monkeypatch, capsys, options, epochs, interval):
-    monkeypatch.setattr(reference, "ROOT", tmp_path)
-    monkeypatch.setattr(reference, "reviewed_data", lambda _: (tmp_path / "data.jsonl", "digest", [{"id": "row"}]))
-    output = tmp_path / "runs" / "preview"
-    assert reference.main(["--collection", "model-spec-original", "--output", str(output), *options]) == 0
-    plan = json.loads(capsys.readouterr().out)
-    assert plan["num_epochs"] == epochs
-    assert plan["save_every_epochs"] == interval
-    assert not output.exists()
-
-
-@pytest.fixture
-def offline_training(tmp_path, monkeypatch):
+def test_inkling_queue_resumes_optimizer_state_and_keeps_metrics(tmp_path, monkeypatch):
     tinker = pytest.importorskip("tinker")
     pytest.importorskip("tinker_cookbook.supervised.common")
-    rows = [{"id": f"row-{i}"} for i in range(3)]
-    data = tmp_path / "data.jsonl"
-    data.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    output = tmp_path / "run"
-    output.mkdir()
-    config = {"recipe": "reference-dimuon", "model": reference.MODEL, "renderer": reference.RENDERER,
-              "project_id": "offline-project", "rows": len(rows), "data": "data.jsonl",
-              "data_sha256": sha256(data), "batch_size": 2, "num_epochs": 10, "save_every_epochs": 1}
-    write_json(output / "status.json", {"state": "training"})
-    datums = [SimpleNamespace(model_input=SimpleNamespace(length=1),
-              loss_fn_inputs={"weights": tinker.TensorData([1.0], dtype="float32")}) for _ in rows]
+    rows = [
+        {"id": f"sample-{index}", "messages": [
+            {"role": "system", "content": "Answer using one sentence."},
+            {"role": "developer", "content": "Use plain English."},
+            {"role": "user", "content": "How do I use a timer?"},
+            {"role": "assistant", "content": "Set a duration and press start."},
+        ]}
+        for index in range(3)
+    ]
+    renderer, _ = reference.get_renderer(tmp_path)
+    checkpoints = {}
+    updates = []
+
+    def future(value):
+        return SimpleNamespace(result=lambda: value)
 
     class Client:
-        steps = 0
-        fail_at = None
-
-        def __init__(self):
-            self.saved = []
+        def __init__(self, name, step=0, fail=False):
+            self.name, self.step, self.fail = name, step, fail
 
         def get_info(self):
-            return SimpleNamespace(model_data=SimpleNamespace(model_name=reference.MODEL),
-                                   lora_rank=reference.RANK, optimizer_config=tinker.types.DimuonOptimizerConfig(version=1))
+            return SimpleNamespace(model_id=self.name)
 
-        def forward_backward(self, batch, loss_fn):
-            if self.steps + 1 == self.fail_at:
-                raise RuntimeError("offline simulated interruption")
-            result = SimpleNamespace(loss_fn_outputs=[
-                {"logprobs": tinker.TensorData([-1.0], dtype="float32")} for _ in batch])
-            return SimpleNamespace(result=lambda: result)
+        def forward_backward(self, datums, loss_fn):
+            if self.fail and self.step == 2:
+                raise RuntimeError("simulated interruption")
+            outputs = [
+                {"logprobs": tinker.TensorData([-1.0] * datum.model_input.length, dtype="float32")}
+                for datum in datums
+            ]
+            return future(SimpleNamespace(metrics={"loss": 1.0}, loss_fn_outputs=outputs))
 
         def optim_step(self, params):
-            def finish():
-                self.steps += 1
-            return SimpleNamespace(result=finish)
+            self.step += 1
+            updates.append((self.step, params.learning_rate))
+            return future(SimpleNamespace(metrics={"unclipped_grad_l2:mean": 2.0}))
 
-        def save_state(self, name, ttl_seconds):
-            self.saved.append(("state", name, self.steps, ttl_seconds))
-            return SimpleNamespace(result=lambda: SimpleNamespace(path=f"tinker://offline/weights/{name}"))
+        def save(self, folder, kind, name, user_metadata):
+            checkpoint_id = f"{folder}/{name}"
+            path = f"tinker://{self.name}/{checkpoint_id}"
+            checkpoints[path] = SimpleNamespace(
+                tinker_path=path, checkpoint_id=checkpoint_id, checkpoint_type=kind,
+                user_metadata=user_metadata, step=self.step,
+            )
+            return future(SimpleNamespace(path=path))
 
-        def save_weights_for_sampler(self, name, ttl_seconds):
-            self.saved.append(("sampler", name, self.steps, ttl_seconds))
-            return SimpleNamespace(result=lambda: SimpleNamespace(path=f"tinker://offline/sampler_weights/{name}"))
+        def save_state(self, name, ttl_seconds, user_metadata):
+            assert ttl_seconds == reference.STATE_TTL
+            return self.save("weights", "training", name, user_metadata)
 
-    client = Client()
+        def save_weights_for_sampler(self, name, user_metadata):
+            return self.save("sampler_weights", "sampler", name, user_metadata)
 
-    class Service:
-        def __init__(self, *, project_id, display_name):
-            assert project_id == config["project_id"]
+    configs = dict(reference.DEFAULTS, batch_size=2, num_epochs=2, name="fixture",
+                   rows=len(rows), data_sha256="fixture", tokenizer_snapshot="fixture",
+                   recipe=reference.RECIPE, optimizer_updates=4, save_every_epochs=1)
+    service = SimpleNamespace(
+        create_lora_training_client=lambda **kw: future(Client("first", fail=True)),
+        create_training_client_from_state_with_optimizer=lambda p: future(Client("resumed", checkpoints[p].step)),
+    )
+    rest = SimpleNamespace(
+        delete_checkpoint_from_tinker_path=lambda p: future(checkpoints.pop(p)),
+        list_checkpoints=lambda run_id: future(SimpleNamespace(
+            checkpoints=[cp for path, cp in checkpoints.items() if path.startswith(f"tinker://{run_id}/")],
+        )),
+        get_weights_info_by_tinker_path=lambda p: future(SimpleNamespace(
+            is_lora=True, lora_rank=configs["lora_rank"], base_model=reference.MODEL)),
+    )
+    configs["model"] = reference.MODEL
+    admin = SimpleNamespace()
+    monkeypatch.setattr(reference, "check_storage", lambda *args: None)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def create_lora_training_client(self, *, base_model, rank, optimizer):
-            assert base_model == reference.MODEL and rank == reference.RANK
-            return client
-
-    monkeypatch.setattr(tinker, "ServiceClient", Service)
-    return output, config, rows, datums, client
-
-
-@pytest.mark.parametrize("interval,expected_epochs", [(1, list(range(1, 11))), (3, [3, 6, 9, 10]), (0, [10])])
-def test_reference_checkpoints_preserve_epochs_and_final_binding(offline_training, interval, expected_epochs):
-    from evaluation.runner import training_binding
-
-    output, config, rows, datums, client = offline_training
-    config["save_every_epochs"] = interval
-    write_json(output / "config.json", config)
-    reference.train(output, config, rows, datums)
-    records = load_checkpoints(output)
-    assert [row["epoch"] for row in records] == expected_epochs
-    assert [row["step"] for row in records] == [epoch * 2 for epoch in expected_epochs]
-    assert [row["name"] for row in records] == [f"epoch-{epoch:02d}" if epoch < 10 else "final" for epoch in expected_epochs]
-    for row in records:
-        assert row["binding"] == {"dataset_sha256": config["data_sha256"], "config_sha256": sha256(output / "config.json")}
-        assert row["batch"] == 0
-        assert ("state", row["name"], row["step"], None) in client.saved
-        assert ("sampler", row["name"], row["step"], None) in client.saved
-    assert len(client.saved) == 2 * len(expected_epochs)
-    metrics = [json.loads(line) for line in (output / "metrics.jsonl").read_text().splitlines()]
-    assert len(metrics) == 20
-    assert sum(row["batch_rows"] for row in metrics) == 30
-    assert json.loads((output / "status.json").read_text()) == {
-        "state": "complete", "completed_steps": 20, "trained_rows": 30}
-    args = Namespace(log_dir=output, base=False, model_path=None, model=None, renderer=None)
-    assert _resolve_target(args) == (reference.MODEL, reference.RENDERER, records[-1]["sampler_path"])
-    # The final checkpoint remains consumable by the existing evaluation binder.
-    write_json(output / "tokenizer_revision.json", {"model": reference.MODEL, "revision": "offline-tokenizer"})
-    snapshot = output / "cache/huggingface/hub" / ("models--" + reference.MODEL.replace("/", "--")) / "snapshots/offline-tokenizer"
-    write_json(snapshot / "tokenizer.json", {})
-    assert training_binding(output.parent, output)["targets"]["sft"] == records[-1]["sampler_path"]
-
-
-def test_completed_epoch_checkpoint_survives_later_interruption(offline_training):
-    output, config, rows, datums, client = offline_training
-    write_json(output / "config.json", config)
-    client.fail_at = 3
     with pytest.raises(RuntimeError, match="simulated interruption"):
-        reference.train(output, config, rows, datums)
-    records = load_checkpoints(output)
-    assert len(records) == 1 and records[0]["epoch"] == 1 and records[0]["step"] == 2
-    assert records[0]["state_path"] and records[0]["sampler_path"]
-    assert json.loads((output / "status.json").read_text())["state"] != "complete"
-    args = Namespace(log_dir=output, base=False, model_path=None, model=None, renderer=None)
-    assert _resolve_target(args)[2] == records[0]["sampler_path"]
+        reference.run_job(tmp_path, configs, rows, renderer, service, rest, admin)
+    run = tmp_path / "fixture"
+    assert [r["name"] for r in load_checkpoints(run)] == ["epoch-01"]
+    rolling_path = reference.read_json(run / "state.json")["rolling"]["path"]
+    metadata = checkpoints[rolling_path].user_metadata
+    assert metadata.pop("tokenizer") == MINI_TOKENIZER
+    with pytest.raises(ValueError, match="lacks matching h200k_base_chat"):
+        reference.run_job(tmp_path, configs, rows, renderer, service, rest, admin)
+    assert [step for step, _ in updates] == [1, 2]
+    metadata["tokenizer"] = MINI_TOKENIZER
+    reference.run_job(tmp_path, configs, rows, renderer, service, rest, admin)
+    reference.run_job(tmp_path, configs, rows, renderer, None, rest, admin)
+    assert [step for step, _ in updates] == [1, 2, 3, 4]
+    assert [r["name"] for r in load_checkpoints(run)] == ["epoch-01", "final"]
+    assert [r["unclipped_grad_l2_mean"] for r in reference.read_jsonl(run / "metrics.jsonl")] == [2.0] * 4
+    assert reference.read_json(run / "status.json")["trained_rows"] == 6
+    assert (run / "token-metrics.sqlite3").is_file()
+    assert all("/sampler_weights/" in path for path in checkpoints)
+    assert all(cp.user_metadata["tokenizer"] == MINI_TOKENIZER for cp in checkpoints.values())
+    summary = reference.describe(tmp_path, [configs])
+    assert summary["collections"]["fixture"]["epochs"][2]["samples"] == 3
+    assert summary["latest_lineage_steps"] == 4
+    session = "f0d643c0-ad11-4340-8d94-a806e8c86e35"
+    (tmp_path / "traces").mkdir()
+    (tmp_path / "traces" / f"{session}.pftrace").write_bytes(b"fixture trace")
+    reference.log(tmp_path, "session_started", job="fixture", session_id=session)
+    verified = reference.verify_completed(tmp_path, [configs], rest)
+    assert verified["complete"] and verified["collections"]["fixture"]["metrics"]["token_steps"] == 4
+    assert len(verified["collections"]["fixture"]["samplers"]) == 2
+    assert verified["traces"][0]["size_bytes"] == len(b"fixture trace")
+
+
+def test_latest_training_lineage_excludes_an_abandoned_suffix():
+    from training.dynamics import latest_steps
+
+    rows = [{"attempt": "first", "step": step} for step in (1, 2, 3)]
+    rows.append({"attempt": "second", "step": 2})
+    starts = [{"attempt": "first", "resume_step": 0}, {"attempt": "second", "resume_step": 1}]
+    assert latest_steps(rows, starts) == {1: rows[0], 2: rows[-1]}
+
+
+def test_native_tokenizer_snapshot_matches_mini_ids_and_protects_old_queue(tmp_path):
+    pytest.importorskip("tml_renderers")
+
+    renderer, snapshot = reference.get_renderer(tmp_path)
+    assert tuple(renderer.tokenizer.encode(MINI_PROBE_TEXT)) == MINI_PROBE_IDS
+    path = snapshot / "native.json"
+    verified = reference.read_json(path)
+    assert verified["tokenizer"] == MINI_TOKENIZER
+    legacy = {k: v for k, v in verified.items() if k not in {"tokenizer", "probe_ids"}}
+    reference.atomic_json(path, legacy)
+    reference.atomic_json(tmp_path / "queue.json", {})
+    with pytest.raises(ValueError, match="fresh output directory"):
+        reference.get_renderer(tmp_path)
+    assert reference.read_json(path) == legacy
+
+
+def test_eval_adapter_uses_verified_mini_tokenizer(tmp_path):
+    pytest.importorskip("inspect_ai")
+    pytest.importorskip("tinker_cookbook.eval.inspect_utils")
+    from tinker_cookbook.tokenizer_utils import unregister_tokenizer
+    from evaluation.provider import PairedTinkerAPI, register_local_tokenizer
+
+    _, snapshot = reference.get_renderer(tmp_path)
+    try:
+        register_local_tokenizer(reference.MODEL, snapshot)
+        adapter = PairedTinkerAPI(task_name="model_spec", sampling_client=object(),
+                                 model_name=reference.MODEL, renderer_name=reference.RENDERER)
+        assert tuple(adapter.renderer.tokenizer.encode(MINI_PROBE_TEXT)) == MINI_PROBE_IDS
+    finally:
+        unregister_tokenizer(reference.MODEL)
+
+
+def test_reference_defaults_to_bundled_reviewed_corpus(tmp_path, monkeypatch):
+    from evaluation.core import sha256
+
+    monkeypatch.setattr(reference, "ROOT", tmp_path)
+    name = "model-spec-original"
+    folder = tmp_path / "data/sft/reviewed"
+    with pytest.raises(ValueError, match="Reviewed SFT corpus not found"):
+        list(reference.collections([name], []))
+    folder.mkdir(parents=True)
+    path = folder / f"{name}.jsonl"
+    row = {"id": "fixture", "messages": [{"role": "user", "content": "What comes next?"},
+                                       {"role": "assistant", "content": "Start the timer."}],
+           "meta": {"review_status": "accepted"}}
+    path.write_text(json.dumps(row) + "\n")
+    (folder / "manifest.json").write_text(json.dumps({name: {"reviewed": 1, "sha256": sha256(path)}}))
+    loaded, = list(reference.collections([name], []))
+    assert loaded[0] == name and loaded[1]["rows"] == 1
+    assert loaded[2] == [row]
+    path.write_text(json.dumps(dict(row, meta={"review_status": "rejected"})) + "\n")
+    with pytest.raises(ValueError, match="does not match its manifest"):
+        list(reference.collections([name], []))

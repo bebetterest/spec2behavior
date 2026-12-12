@@ -36,7 +36,7 @@ _TASK = (
 
 
 def prompt(item: dict[str, Any], args: argparse.Namespace) -> ChatRequest:
-    return generation_request(item, args, _TASK)
+    return generation_request(item, args, _TASK, template=name)
 
 
 def parse(item: dict[str, Any], content: str, args: argparse.Namespace) -> list[Example]:

@@ -36,7 +36,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="module")
 def config():
-    return json.loads((ROOT / "evaluation/config.example.json").read_text())
+    config = json.loads((ROOT / "evaluation/config.example.json").read_text())
+    config["judge"] = {"model_spec_grading": "rubric-only", "model": "openai/gpt-oss-120b:peft:131072",
+                       "renderer": "gpt_oss_low_reasoning", "context_window": 131072, "temperature": 0.0,
+                       "top_p": 1.0, "max_tokens": 4096, "samples": 1, "max_connections": 4}
+    config["pricing"].update(judge_input_usd_per_million=0.33, judge_output_usd_per_million=0.84)
+    return config
 
 
 @pytest.fixture(scope="module")
@@ -159,10 +164,12 @@ def test_reprepare_preserves_manual_overlap_unless_explicitly_replaced(tmp_path)
 
 
 def test_costs_count_two_targets_and_separate_reasoning_from_visible_answer(config):
+    config = deepcopy(config)
+    config["pricing"].update(target_input_usd_per_million=0.2, target_output_usd_per_million=0.5)
     rows = {"test": [{"id": "a", "target_input_tokens": 100, "judge_fixed_input_tokens": 1000}]}
     report = estimate_costs(rows, config, {"full": {"test": ["a"]}})["full"]
     scenario = report["scenarios"][0]
-    expected = (200 * .184 + 2 * 1024 * .495 + (2000 + 2 * 256) * .33 + 2 * 512 * .84) / 1e6
+    expected = (200 * .2 + 2 * 1024 * .5 + (2000 + 2 * 256) * .33 + 2 * 512 * .84) / 1e6
     assert report["target_calls"] == report["judge_calls_max"] == 2
     assert scenario["total_usd"] == pytest.approx(expected)
     assert scenario["with_review_contingency_usd"] == pytest.approx(expected * 1.2)
@@ -295,6 +302,68 @@ def test_training_bindings_reuse_only_the_declared_frozen_tokenizer(tmp_path):
     write_json(second / "tokenizer_revision.json", {"model": cfg["model"], "revision": "different-commit"})
     with pytest.raises(ValueError, match="tokenizer is unavailable"):
         training_binding(tmp_path, second, [first])
+
+
+def test_comparison_binds_every_epoch_across_different_corpora(tmp_path):
+    from synthesis.io import append_jsonl
+    from training import reference
+
+    pool = tmp_path / "queue"
+    snapshot = pool / "tokenizer"
+    write_json(snapshot / "native.json", {})
+    runs = {}
+    for name, row_count in (("small", 3), ("large", 5)):
+        directory = pool / name
+        data = tmp_path / f"{name}.jsonl"
+        data.write_text(name)
+        per_epoch = (row_count + 1) // 2
+        config = {**reference.DEFAULTS, "model": reference.MODEL, "renderer": reference.RENDERER,
+                  "name": name, "recipe": reference.RECIPE, "batch_size": 2, "rows": row_count, "num_epochs": 2,
+                  "data": data.name, "data_sha256": sha256(data), "project_id": "project"}
+        write_json(directory / "config.json", config)
+        write_json(directory / "status.json", {"state": "complete", "trained_rows": row_count * 2,
+                                               "completed_steps": per_epoch * 2})
+        write_json(directory / "tokenizer_revision.json", {
+            "model": reference.MODEL, "tokenizer": reference.MINI_TOKENIZER,
+            "revision": reference.TOKENIZER_REVISION, "snapshot": "queue/tokenizer",
+        })
+        fingerprint = {"config_sha256": sha256(directory / "config.json"), "dataset_sha256": config["data_sha256"]}
+        for epoch, label in ((1, "epoch-01"), (2, "final")):
+            append_jsonl(directory / "checkpoints.jsonl", {"name": label, "epoch": epoch, "step": epoch * per_epoch,
+                         "sampler_path": f"tinker://{name}/sampler_weights/{label}", "binding": fingerprint})
+        append_jsonl(pool / "runner.jsonl", {"event": "training_started", "job": name, "attempt": name, "resume_step": 0})
+        for step in range(1, 2 * per_epoch + 1):
+            append_jsonl(directory / "metrics.jsonl", {"step": step, "attempt": name, "supervised_tokens": 10})
+        runs[name] = directory
+    binding = comparison_binding(tmp_path, runs, allow_mixed_data=True, all_epochs=True)
+    assert binding["target_order"] == ["base", "small-epoch-01", "large-epoch-01", "small-epoch-02", "large-epoch-02"]
+    assert binding["targets"]["large-epoch-02"].endswith("/final")
+    assert binding["training_stage_by_target"]["large-epoch-02"]["supervised_tokens"] == 60
+    assert binding["training_stage_by_target"]["small-epoch-02"]["sample_exposures"] == 6
+    assert binding["training_data_by_target"]["large-epoch-01"] == "large.jsonl"
+    assert "queue/runner.jsonl" in binding["training_files"]
+    rows = (runs["small"] / "checkpoints.jsonl").read_text().splitlines()
+    (runs["small"] / "checkpoints.jsonl").write_text(rows[-1] + "\n")
+    with pytest.raises(ValueError, match="requires one sampler for every epoch"):
+        comparison_binding(tmp_path, runs, allow_mixed_data=True, all_epochs=True)
+
+
+@pytest.mark.parametrize("method", ["sample", "sample_async"])
+def test_reference_sampler_clips_output_to_the_rendered_prompt_budget(method):
+    from evaluation.provider import RecordingSamplingClient
+
+    from tinker import SamplingParams
+
+    calls = []
+
+    async def sample(**kwargs):
+        calls.append(kwargs["sampling_params"].max_tokens)
+
+    client = RecordingSamplingClient(SimpleNamespace(**{method: sample}), 64, fit_output_to_context=True)
+    params = SamplingParams(max_tokens=64)
+    submit = getattr(client, method)
+    asyncio.run(submit(prompt=SimpleNamespace(to_ints=lambda: [1] * 9), sampling_params=params))
+    assert calls == [55] and params.max_tokens == 64
 
 
 def test_environment_lock_ignores_uninstalled_metadata_on_sys_path(tmp_path, monkeypatch):
@@ -652,6 +721,54 @@ def test_comparison_distinguishes_generation_failure_from_judge_failure(tmp_path
         assert report["diagnostics"][target]["judge_invalid"] == 0
         assert report["diagnostics"][target]["missing_samples"] == 0
     assert report["comparisons"]["sft"]["paired"]["paired_samples"] == 0
+
+@pytest.mark.parametrize("invalid_score", [False, True])
+def test_fixed_policy_reports_rule_types_with_separate_coverage(tmp_path, monkeypatch, invalid_score):
+    from evaluation.compare import compare_run
+    from evaluation.fixed_policy import NEW_OPENAI_BENCHMARK
+
+    benchmark = NEW_OPENAI_BENCHMARK
+    write_json(tmp_path / "samples.json", {benchmark: [
+        {"id": "single", "metadata": {"section_id": "a"}},
+        {"id": "pair", "metadata": {"section_id": "a+b", "rule_count": 2, "rule_sections": ["a", "b"]}},
+    ]})
+    write_json(tmp_path / "overlap_summary.json", {
+        "flagged_ids": {benchmark: []},
+        "flagged_ids_by_target": {name: {benchmark: []} for name in ("base", "sft")},
+    })
+    plan = {"fixed_policy": True, "lock": {"dataset_counts": {benchmark: 2}}}
+    write_test_plan(tmp_path, plan)
+    write_json(tmp_path / "run.json", {"plan_sha256": plan["plan_sha256"], "profile": "full", "logs": {
+        name: {benchmark: [{"location": name}]} for name in ("base", "sft")}})
+
+    def logged(identity, passed):
+        section = "a+b" if identity == "pair" else "a"
+        judge = SimpleNamespace(event="model", model="spec2behavior-terra-judge/test",
+                                output=SimpleNamespace(metadata={"response_status": "completed"}, completion="verdict"))
+        score = Score(value=passed, metadata={"critiques": [{"section_id": section}]}) if passed is not None else Score(value=0)
+        return SimpleNamespace(id=identity, epoch=1, output=None, error=None, events=[judge], scores={"compliance": score})
+
+    def log_for(name):
+        samples = [logged("single", 1), logged("pair", 0)] if name == "base" else [logged("pair", 1)]
+        if name == "sft" and invalid_score:
+            samples.append(logged("single", None))
+        info = {"plan_sha256": plan["plan_sha256"], "target": name, "benchmark": benchmark, "profile": "full"}
+        return SimpleNamespace(status="success", results=None, eval=SimpleNamespace(metadata=info), samples=samples)
+
+    monkeypatch.setattr("inspect_ai.log.read_eval_log", log_for)
+    report = compare_run(tmp_path, tmp_path, tmp_path / "comparison.json")["benchmarks"][benchmark]
+    counts = report["accuracy_by_rule_type"]
+    assert counts["single_rule"]["base"] == {"passed": 1, "scored": 1, "total": 1, "pass_rate": 1.0}
+    assert counts["single_rule"]["sft"] == {"passed": 0, "scored": 0, "total": 1, "pass_rate": None}
+    assert counts["compound"]["base"]["pass_rate"] == 0.0
+    assert counts["compound"]["sft"]["pass_rate"] == 1.0
+    assert report["accuracy"]["sft"]["pass_rate"] is None
+    assert report["diagnostics"]["base"]["judge_calls"] == 2
+    assert report["diagnostics"]["sft"]["judge_invalid"] == int(invalid_score)
+    assert report["comparisons"]["sft"]["by_rule_type"]["compound"]["target_minus_base"] == 1.0
+    assert report["common_unflagged"]["all"]["shared_scored"] == 1
+    assert report["common_unflagged"]["all"]["targets"]["sft"]["delta_vs_base"] == 1.0
+    assert report["common_unflagged"]["single_rule"]["targets"]["base"]["pass_rate"] is None
 
 
 @pytest.mark.parametrize("artifact", ["samples.json", "overlap_summary.json"])

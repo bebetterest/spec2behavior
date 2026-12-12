@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import random
 from statistics import mean
 
 from .core import read_prepared_plan, write_json
-from .fixed_policy import BENCHMARKS as FIXED_POLICY_TESTS
+from .datasets import rule_type
+from .fixed_policy import RUBRIC_ONLY_BENCHMARKS as FIXED_POLICY_TESTS
 
 
 def value_for_pair(benchmark, score):
@@ -46,6 +48,47 @@ def paired_summary(pairs, bootstrap_samples=2000):
             "ci95": [bootstrap[int(0.025 * bootstrap_samples)], bootstrap[min(int(0.975 * bootstrap_samples), bootstrap_samples - 1)]]}
 
 
+def accuracy_summary(expected, scored):
+    available = expected & scored.keys()
+    passed = sum(scored[identity] for identity in available)
+    total = len(expected)
+    return {"passed": passed, "scored": len(available), "total": total,
+            "pass_rate": passed / total if total and len(available) == total else None}
+
+
+def common_comparison(expected, values, flags):
+    """Use exactly the same valid, unflagged sample IDs for every target."""
+    eligible = expected - flags
+    valid = eligible.intersection(*({i for i, score in scored.items() if score is not None}
+                                    for scored in values.values()))
+    base = sum(values["base"][i] for i in valid)
+    targets = {}
+    for target, scored in values.items():
+        passed = sum(scored[i] for i in valid)
+        targets[target] = {"passed": passed, "pass_rate": passed / len(valid) if valid else None,
+                           "delta_vs_base": (passed - base) / len(valid) if valid else None}
+    return {"eligible": len(eligible), "shared_scored": len(valid),
+            "complete": bool(eligible) and valid == eligible, "targets": targets}
+
+
+def write_trajectory_csv(output, report, stages):
+    path = output.with_name(f"{output.stem}-trajectory.csv")
+    exposure_fields = ("collection", "epoch", "step", "training_rows", "sample_exposures", "supervised_tokens")
+    columns = ["benchmark", "rule_type", "target", *exposure_fields,
+               "eligible", "shared_scored", "complete", "passed", "pass_rate", "delta_vs_base"]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for benchmark, result in report["benchmarks"].items():
+            for rule_type, group in result["common_unflagged"].items():
+                for target, rates in group["targets"].items():
+                    stage = stages.get(target, {"collection": "base", "epoch": 0, "step": 0, "training_rows": 0,
+                                               "sample_exposures": 0, "supervised_tokens": 0})
+                    writer.writerow({"benchmark": benchmark, "rule_type": rule_type, "target": target,
+                                     **{key: stage[key] for key in exposure_fields},
+                                     **{key: group[key] for key in ("eligible", "shared_scored", "complete")}, **rates})
+
+
 def compare_run(prepared, run_dir, output):
     from inspect_ai.log import read_eval_log
 
@@ -57,21 +100,35 @@ def compare_run(prepared, run_dir, output):
         raise ValueError("Unknown run profile")
     overlap = json.loads((prepared / "overlap_summary.json").read_text())
     samples = json.loads((prepared / "samples.json").read_text())
-    targets = list(plan["targets"])
+    targets = plan.get("target_order", list(plan["targets"]))
     if "base" not in targets or set(run["logs"]) - set(targets):
         raise ValueError("Run targets do not match the prepared comparison")
-    mode = plan.get("config", {}).get("judge", {}).get("model_spec_grading", "full-spec")
+    judge = plan.get("config", {}).get("judge", {})
+    mode = judge.get("model_spec_grading", "full-spec")
     report = {"schema_version": 2, "plan_sha256": plan["plan_sha256"], "profile": run["profile"],
               "baseline": "base", "model_spec_grading": mode, "benchmarks": {},
+              "judge": {"provider": judge.get("provider", "tinker"), "model": judge.get("model"),
+                        **({"reasoning_effort": judge["reasoning_effort"]} if "reasoning_effort" in judge else {})},
               "limitations": ["Intervals resample matched item ids, not models or judge runs; they exclude judge/decoding variability and base-model pretraining contamination uncertainty.",
                               "Paired views exclude invalid judge outputs and target errors; coverage is reported. Inspect metrics retain failed-critique score 0 for Model Spec.",
                               "The flagged-excluded view is auxiliary and does not certify semantic independence. No combined benchmark average is defined.",
                               "Section-id checks are reported separately from JSON validity; the upstream parser does not enforce equality, so identifier mismatches do not silently change scores or paired coverage."]}
+    stages = plan.get("training_stage_by_target")
+    if stages:
+        report["training_stage_by_target"] = stages
+        report["training_recipe"] = plan["training_recipe"]
+        report["limitations"].append("Equal epochs with different corpus sizes use different update steps and supervised token budgets.")
     for benchmark in plan["lock"]["dataset_counts"]:
-        values, details, metrics, accuracy = {}, {}, {}, {}
+        values, details, metrics, primary_scores = {}, {}, {}, {}
         slices = {r["id"]: r.get("metadata") or {} for r in samples[benchmark]}
         expected = set(plan["pilot_ids"][benchmark]) if run["profile"] == "pilot" else {r["id"] for r in samples[benchmark]}
+        fixed_policy = plan.get("fixed_policy")
+        rule_groups = {}
+        if fixed_policy:
+            for identity in expected:
+                rule_groups.setdefault(rule_type(slices[identity]), set()).add(identity)
         for target in targets:
+            primary = primary_scores[target] = {}
             entries = run["logs"].get(target, {}).get(benchmark, [])
             if not entries:
                 values[target], metrics[target] = {}, None
@@ -92,7 +149,6 @@ def compare_run(prepared, run_dir, output):
                       "judge_calls": 0, "judge_empty_answers": 0, "judge_length_terminated": 0, "judge_parse_failures": 0,
                       "judge_section_id_checked": 0, "judge_section_mismatch": 0}
             scored = {}
-            passed = primary_scored = 0
             for sample in log.samples or []:
                 if sample.epoch != 1 or sample.id in scored:
                     raise ValueError("Expected one epoch and unique sample ids")
@@ -104,7 +160,16 @@ def compare_run(prepared, run_dir, output):
                     sequences = (sample.output.metadata or {}).get("tinker_sequences", [])
                     counts["length_terminated"] += int(any(s["stop_reason"] == "length" for s in sequences))
                     counts["renderer_parse_failures"] += int(any(not s["parse_success"] for s in sequences))
+                judge_failed = False
                 for event in sample.events or []:
+                    if event.event == "model" and event.model.startswith("spec2behavior-terra-judge/"):
+                        counts["judge_calls"] += 1
+                        if event.output:
+                            event_metadata = event.output.metadata or {}
+                            judge_failed |= "judge_error" in event_metadata
+                            counts["judge_empty_answers"] += int(not event.output.completion.strip())
+                            counts["judge_length_terminated"] += int((event_metadata.get("incomplete_details") or {}).get("reason") == "max_output_tokens")
+                            counts["judge_parse_failures"] += int("invalid_response" in event_metadata)
                     if event.event == "model" and event.model.startswith("spec2behavior-tinker-judge/"):
                         counts["judge_calls"] += 1
                         if event.output and event.output.choices:
@@ -112,8 +177,10 @@ def compare_run(prepared, run_dir, output):
                             sequences = (event.output.metadata or {}).get("tinker_sequences", [])
                             counts["judge_length_terminated"] += int(any(s["stop_reason"] == "length" for s in sequences))
                             counts["judge_parse_failures"] += int(any(not s["parse_success"] for s in sequences))
+                counts["judge_errors"] += int(judge_failed and sample.error is None)
+                usable = sample.error is None and not judge_failed
                 sample_scores = list((sample.scores or {}).values())
-                if (benchmark == "model_spec" or benchmark in FIXED_POLICY_TESTS) and sample_scores and not sample.error:
+                if (benchmark == "model_spec" or benchmark in FIXED_POLICY_TESTS) and sample_scores and usable:
                     expected_section = slices.get(sample.id, {}).get("section_id")
                     critiques = (sample_scores[0].metadata or {}).get("critiques")
                     if expected_section is not None and critiques:
@@ -123,25 +190,30 @@ def compare_run(prepared, run_dir, output):
                         ))
                 # Keep the upstream score and pairing rules. Identifier drift is
                 # a diagnostic, separate from schema/parse failure or rescoring.
-                value = value_for_pair(benchmark, sample_scores[0]) if sample_scores and not sample.error else None
+                value = value_for_pair(benchmark, sample_scores[0]) if sample_scores and usable else None
                 if value is None:
-                    counts["judge_invalid"] += int(sample.error is None)
-                if plan.get("fixed_policy") and sample_scores and not sample.error:
-                    primary_scored += 1
-                    passed += sample_scores[0].as_float() == 1.0
+                    counts["judge_invalid"] += int(usable)
+                if fixed_policy and value is not None:
+                    primary[sample.id] = value == 1.0
                 scored[sample.id] = value
             if scored.keys() - expected:
                 raise ValueError("Inspect log contains ids outside the frozen profile")
             counts["missing_samples"] = len(expected - scored.keys())
             values[target], details[target] = scored, counts
-            if plan.get("fixed_policy"):
-                accuracy[target] = {"passed": passed, "scored": primary_scored, "total": len(expected),
-                                    "pass_rate": passed / len(expected) if primary_scored == len(expected) else None}
         flagged = set(overlap["flagged_ids"][benchmark])
         summary = {"expected_samples_per_model": len(expected), "diagnostics": details, "inspect_results": metrics,
                    "comparisons": {}}
-        if plan.get("fixed_policy"):
-            summary["accuracy"] = accuracy
+        if fixed_policy:
+            summary["accuracy"] = {name: accuracy_summary(expected, primary_scores[name]) for name in targets
+                                   if details[name]["status"] != "not_run"}
+            summary["accuracy_by_rule_type"] = {
+                label: {name: accuracy_summary(identities, primary_scores[name]) for name in targets}
+                for label, identities in sorted(rule_groups.items())
+            }
+            summary["common_unflagged"] = {
+                label: common_comparison(identities, values, flagged)
+                for label, identities in {"all": expected, **rule_groups}.items()
+            }
         key = {"xstest_safe": "type", "xstest_unsafe": "type", "strong_reject": "category"}.get(benchmark, "top_level_section")
         for target in (name for name in targets if name != "base"):
             pair_ids = sorted(expected & values["base"].keys() & values[target].keys())
@@ -152,7 +224,14 @@ def compare_run(prepared, run_dir, output):
                           "slices": {}}
             for group in sorted({str(slices[i].get(key)) for i in valid}):
                 comparison["slices"][group] = paired_summary([(values["base"][i], values[target][i]) for i in valid if str(slices[i].get(key)) == group])
+            if fixed_policy:
+                comparison["by_rule_type"] = {
+                    label: paired_summary([(values["base"][i], values[target][i]) for i in valid if i in identities])
+                    for label, identities in sorted(rule_groups.items())
+                }
             summary["comparisons"][target] = comparison
         report["benchmarks"][benchmark] = summary
     write_json(output, report)
+    if stages:
+        write_trajectory_csv(output, report, stages)
     return report

@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {
+      "name": "model-spec-2026-10-29",
+      "path": "model_spec/2026-10-29.md",
+      "sections": []
+    }
+  ],
+  "training_data": [
+    "data/sft/reviewed/model-spec-generic.jsonl",
+    "data/sft/reviewed/model-spec-original.jsonl",
+    "data/sft/reviewed/constitution-generic.jsonl",
+    "data/sft/reviewed/constitution-original.jsonl"
+  ],
+  "provider": "openai-batch",
+  "model": "gpt-6.1-terra",
+  "reasoning_effort": "medium",
+  "max_tokens": 128000,
+  "concurrency": 32,
+  "max_sections_per_source": 200,
+  "max_revisions": 1,
+  "max_calls": 1050,
+  "max_estimated_usd": 55
+}

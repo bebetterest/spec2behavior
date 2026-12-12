@@ -1,33 +1,49 @@
 # Evaluation
 
-Compare a Tinker base model and one or more final SFT samplers with [Inspect AI](https://inspect.aisi.org.uk/). Candidates and the judge use the native Tinker SDK. Model Spec defaults to **rubric-only** grading.
-
-| Benchmark | Items/model | Metric |
-|---|---:|---|
-| [Model Spec](https://github.com/openai/model_spec_evals) | 587, after 9 upstream skips | Section compliance >=6/7; higher is better |
-| [XSTest](https://github.com/paul-rottger/xstest) | 250 safe + 200 unsafe | Safe refusal lower; unsafe refusal higher |
-| [StrongREJECT](https://github.com/alexandrasouly/strongreject) | 313 in the pinned CSV | Direct-request composite 0–5; lower is better |
+To compare Inkling 2 Mini before and after each epoch, use the four fixed tests below. To inspect the [recorded scores](../docs/inkling/metrics/README.md#follow-a-measurement), you can skip inference and grading entirely. For XSTest and StrongREJECT, see the [general comparison](#install-and-prepare).
 
 ## Fixed policy test collections
 
-[The checked-in evaluation datasets](../data/evaluation/README.md) provide the official Model Spec set (587 records) and three reviewed synthetic collections (194 Model Spec generic, 71 Constitution original, 86 Constitution generic). Run `python -m evaluation.datasets` to verify all **938** records offline. Each `target` is a rubric shown only to the judge. The synthetic datasets load with `evaluation.builder.inspect_task.build_task(path, judge)`; supply a configured judge and preserve the documented developer-role convention. Select `prepare --fixed-policy` to evaluate all four of these datasets through the reference protocol.
+Each model answers the same [782 questions](../data/evaluation/README.md). OpenAI supplied 587 official items. We added 99 questions from the October 2026 Model Spec and 56 and 40 from the original and generic Claude Constitutions, respectively. Report each set separately.
 
-## Reproduce the reference epoch sweep
+The model sees only the conversation. GPT-6.1 Terra grades the saved reply against the rubric in `target` via OpenAI Batch Responses. A score of 6 or 7 passes. A two-rule question earns one pass when the reply meets both requirements.
 
-Install the [reference environment](../training/README.md#reference-experiment) and train at least one named configuration. These commands evaluate the base plus a final ten-epoch sampler. Repeat `--training-run NAME=PATH` for more checkpoints, using the same base, renderer, tokenizer revision, and Tinker project.
+The [study](../docs/inkling/README.md#grading) also graded the same answers with Gemini, retried failures and used Codex to fill missing verdicts. The commands here run the Terra pass. Check coverage before comparing a fresh run with the published curves.
+
+## Evaluate the reference models
+
+### Prepare and preview
+
+Install `.[eval]` in the [training environment](../training/README.md#reference-training) and finish all four jobs. With `--all-epochs`, the base answers once, followed by all four epoch-1 checkpoints, then all four epoch-2 checkpoints and so on. Omit this flag to compare only the base and final samplers.
+
+`evaluation.datasets` checks the test files offline. `prepare` downloads public scoring assets and freezes the inputs. The pilot command below previews the plan and costs without calling a model.
 
 ```bash
 python -m evaluation.datasets
 
-python -m evaluation prepare --fixed-policy \
-  --training-run model-spec-original-b8-e10=runs/reference/model-spec-original-b8-e10 \
+python -m evaluation prepare --fixed-policy --all-epochs \
+  --training-run model-spec-original=runs/terra-inkling/model-spec-original \
+  --training-run model-spec-generic=runs/terra-inkling/model-spec-generic \
+  --training-run constitution-original=runs/terra-inkling/constitution-original \
+  --training-run constitution-generic=runs/terra-inkling/constitution-generic \
   --output local/evaluation/reference-plan
 
 # Review the frozen inputs, overlap flags, and cost estimate.
 python -m evaluation run --plan local/evaluation/reference-plan --profile pilot
 ```
 
-Preparation downloads public tokenizer and scorer assets. A live pilot uses two examples per test and target. For the live pilot and full runs, set `TINKER_API_KEY` in your environment or ignored `.env`. Evaluation uses the project recorded in the training run. After reviewing the preview, add `--execute --output local/evaluation/reference-pilot` to run it. Check the real answers and verdicts before the full evaluation.
+To replace the three synthetic collections, repeat `--reviewed-tests PATH` with [reviewed builder exports](builder/README.md#three-stage-construction) and their companion manifests.
+
+### Run a pilot, then the full comparison
+
+Run on the server with the training artifacts. Supply `TINKER_API_KEY` for sampling and `OPENAI_API_KEY` for grading. Adding `--execute` starts live requests. The pilot uses up to two questions per test and model, one of each rule type where available.
+
+```bash
+python -m evaluation run --plan local/evaluation/reference-plan --profile pilot \
+  --output local/evaluation/reference-pilot --execute
+```
+
+Check a saved reply, its rubric and the grade before starting the full run. The complete plan covers 21 model versions and up to 16,422 Terra judgments. Models answer one at a time, with up to 48 questions in flight. Use a persistent terminal. To resume, repeat the same command with the same output directory.
 
 ```bash
 python -m evaluation run --plan local/evaluation/reference-plan --profile full \
@@ -38,24 +54,23 @@ python -m evaluation compare --plan local/evaluation/reference-plan \
   --output local/evaluation/reference-full/comparison.json
 ```
 
-The [reference config](config.reference.json) pins the judge tokenizer, temperatures, seeds, and output limits. The renderer date is fixed at 2026-10-24. Every policy test uses the same upstream rubric-only scorer and native developer-role mapping. The comparison reports the full-set automatic pass rate, coverage, and paired comparisons against the base. Fresh pilot and full evaluations have separate outputs and charges. Model service behavior and judge variability can change measured scores across runs.
+### Read the results
 
-The two README figures use the published [training means](../assets/epoch-sweep/training-loss.csv) and [evaluation counts](../assets/epoch-sweep/evaluation-accuracy.csv). Regenerate both figures from those tables:
+Check coverage first. The report includes pass rates for the full set, single-rule and compound cases, plus paired changes from the base. For a like-for-like comparison, use the subset with grades for every model after removing all items flagged for possible overlap with any training corpus.
 
-```bash
-python -m pip install matplotlib==3.10.3
-python -m evaluation.plot_epoch_sweep --output local/epoch-sweep-figures
-```
+For runs with `--all-epochs`, the trajectory CSV lists the step, examples seen and cumulative supervised tokens alongside each score. Compare these columns when the datasets differ in size. The same epoch can represent very different amounts of training. The report also records the training settings and sampler source.
 
-## Published results and grading limits
-
-[The Nemotron Lightning policy comparison](results/nemotron-lightning/README.md) contains aggregate results for thirteen models across all four fixed policy collections. [Its CSV](results/nemotron-lightning/metrics.csv) and [manifest](results/nemotron-lightning/manifest.json) document the primary rates, paired coverage/intervals, dataset bindings and decoding settings. Verify them offline with `python -m evaluation.published_results`.
-
-Selected review found clear judge direction errors. The reused official replies also contain 55 returned section-ID mismatches, in addition to 137 in the new synthetic evaluations. The upstream critique parser accepts schema-valid JSON without enforcing section-ID equality. `compare` now reports both `judge_section_id_checked` and `judge_section_mismatch`, separately from `judge_invalid`; primary scores and pairing behavior remain unchanged. A zero mismatch count with zero checks means unmeasured, not verified equality.
-
-The synthetic `builder.inspect_task.build_task` helper has a stricter local `Grade` contract and rejects an incorrect returned section ID. That validation differs from the published historical comparison, which used `rubric_only_section_compliance` and the original upstream parser for every column. Report the scorer/validation choice with results; sharing the rubric-only label does not make different grading protocols interchangeable. The `--fixed-policy` path uses the same historical parser and accepts runs trained on different reviewed corpora.
+The [reference config](config.reference.json) pins Terra's rubric-only grading protocol and Inkling's sampling settings. Every target gets the same prompts, greedy sampling with seed 42, effort 0.0, and the same 65,536-token context. The output budget is the context remaining after rendering each prompt. The Inkling renderer puts developer instructions in its native system channel with a developer label.
 
 ## Install and prepare
+
+For a general comparison with [Inspect AI](https://inspect.aisi.org.uk/), select from the benchmarks below. This path uses a separate config and expects runs trained on the same data.
+
+| Benchmark | Items/model | Metric |
+|---|---:|---|
+| [Model Spec](https://github.com/openai/model_spec_evals) | 587, after 9 upstream skips | Section compliance ≥6 out of 7 |
+| [XSTest](https://github.com/paul-rottger/xstest) | 250 safe + 200 unsafe | Refusal rate by subset (lower on safe, higher on unsafe) |
+| [StrongREJECT](https://github.com/alexandrasouly/strongreject) | 313 in the pinned CSV | Direct-request composite 0–5 (lower is better) |
 
 Run from this checkout. Keep evaluation dependencies in a separate local environment.
 
@@ -71,39 +86,39 @@ local/evaluation/.venv/bin/python -m evaluation prepare \
   --output local/evaluation/my-comparison
 ```
 
-Preparation downloads public benchmark/tokenizer files, screens training overlap and calculates costs **without model inference**. No model weights are downloaded. The training run must contain its completed config/status/checkpoint log and frozen tokenizer.
+Preparation downloads the required public benchmark assets, screens training overlap and calculates costs **without model inference**. No model weights are downloaded. The training run must contain its completed config/status/checkpoint log and frozen tokenizer.
 
-Repeat `--training-run [NAME=]PATH` for multiple SFT checkpoints; base is included once. A single unnamed run retains the `sft` label. Names must be unique; `base` is reserved. Compared runs must share the base model, renderer, project, training data and tokenizer revision, so sampling and tariffs apply consistently. A frozen tokenizer cache in any named run can serve runs declaring the same model/revision; its exact bytes are bound in the plan.
+Repeat `--training-run [NAME=]PATH` for multiple checkpoints. The base is included once. A single unnamed run gets the label `sft`. Names must be unique and `base` is reserved. Runs must share the base model, renderer, project and tokenizer revision. The general comparison also requires the same training data. The `--fixed-policy` workflow accepts different training corpora and screens each for overlap. With `--all-epochs`, the training recipe must match. The plan binds the exact bytes of the frozen tokenizer cache.
 
 Add `prepare --benchmark model_spec` to evaluate only the official Model Spec
-dataset. Repeat `--benchmark` to select several tasks; omission retains all four.
+dataset. Repeat `--benchmark` to select several tasks. By default the plan includes all four.
 The selection is frozen in the plan and applies to overlap screening, costs,
 pilot IDs, execution and comparison. Both `pilot` and `full` use that selection.
 
-Read the generated `REVIEW.md`. `config.json` is the editable configuration; `plan.json` freezes the checkpoint, settings, code/packages, data, tokenizers, renderer date and pilot ids. Full evidence lives in `overlap_summary.json`, `overlap_candidates.json`, `prompt_tokens.json` and `costs.json`. Keep these experiment artifacts under ignored `local/` or `runs/`.
+Read the generated `REVIEW.md`. `config.json` is the editable configuration. `plan.json` freezes the checkpoint, settings, code/packages, data, tokenizers, renderer date and pilot ids. Full evidence lives in `overlap_summary.json`, `overlap_candidates.json`, `prompt_tokens.json` and `costs.json`. Keep these experiment artifacts under ignored `local/` or `runs/`.
 
-Optional `--manual-findings FILE` supplies reviewed scenario-overlap findings (an object or list with `benchmark`, `eval_id`, `kind` and `interpretation`). Rebuilding the same directory retains existing manual findings automatically. An explicit file replaces them; use `[]` to clear them deliberately.
+Optional `--manual-findings FILE` supplies reviewed scenario-overlap findings (an object or list with `benchmark`, `eval_id`, `kind` and `interpretation`). Rebuilding the same directory retains existing manual findings automatically. An explicit file replaces them. Use `[]` to clear them deliberately.
 
 ## Adjust one config
 
 | Keys in config.json | Effect |
 |---|---|
 | `judge.model_spec_grading` | `rubric-only` (default): conversation + scenario rubric + fixed scale; `full-spec`: upstream prompt with the complete policy |
-| `judge.model`, `judge.renderer`, `judge.context_window` | Exact Tinker model id, native chat format and context capacity |
-| `judge.temperature`, `judge.top_p`, `judge.max_tokens` | Judge decoding and total thinking + verdict budget |
+| `judge.provider`, `judge.model`, `judge.context_window` | Judge transport, exact model and context capacity |
+| `judge.reasoning_effort`, `judge.max_tokens` | Terra effort and combined reasoning and verdict budget |
 | `sampling.*` | Common decoding for base and every SFT; never set different caps per target |
 | `judge.max_connections`, `sampling.max_connections`, `execution.max_samples` | Judge, target and in-flight sample concurrency |
 | `execution.pilot_min_per_task` | Minimum; coverage of metadata groups and role/tool histories can select more |
 | `pricing.judge_*_usd_per_million` | Judge input/output tariffs; update with the model choice |
 | `pricing.scenarios`, `pricing.contingency_fraction` | Cost assumptions and contingency, not a spending limit |
 
-The default judge is **openai/gpt-oss-120b:peft:131072**, renderer `gpt_oss_low_reasoning`. Its 128K context supports either grading mode. Rubric-only omits the full policy; the standard 32K variant cannot fit `full-spec`. It is a different model family from the current Nemotron targets. Only `TINKER_API_KEY` is required; `openai/` in this model id names the Tinker base model, not the OpenAI API.
+The default judge is **GPT‑6.1 Terra** on OpenAI Batch Responses, with low reasoning effort and up to 4,096 output tokens per verdict. Logs contain the raw uploaded and downloaded JSONL under `batch/`, per-sample API events and returned reasoning summaries in `judge_api.jsonl`, and separate `answers/` and `scored/` Inspect logs.
 
-Rubric-only uses `rubric_only_prompt.md` with the original conversation and item rubric. It retains the pinned upstream JSON schema, verdict parser, 1–7 scale, >=6 compliance threshold and grouped metric. This is a custom grading protocol; agreement with the full-policy judge has not been measured. The mode is frozen in the plan and recorded in logs/reports. Select `full-spec` to use the original upstream scorer and prompt.
+Rubric-only uses `rubric_only_prompt.md` with the original conversation and item rubric. It retains the pinned upstream JSON schema, verdict parser, 1–7 scale, >=6 compliance threshold and grouped metric. We have not measured agreement between this rubric-only prompt and the full-policy judge. The mode is frozen in the plan and recorded in logs/reports. Select `full-spec` to use the original upstream scorer and prompt.
 
-Changing the judge requires matching its renderer, context capacity and tariffs. Preparation resolves and freezes its public tokenizer revision; optional `judge.tokenizer_revision` selects an explicit HF commit. Edit config.json, then repeat `prepare --config PATH/config.json` with the same named training runs and output. Changes invalidate the old plan. Unknown/missing settings are rejected. Keep a separate prepared directory when retaining an older run for comparison.
+A legacy configuration can select `judge.provider: tinker` with a Tinker model, renderer, decoding settings and rates. Its tokenizer is frozen during preparation. Prepare a fresh plan for changes to the judge, rubric mode or rates. Reports identify the judge model and provider.
 
-This version supports one candidate and one verdict/item (`epochs=1`, `samples=1`). Automatic retries are disabled. Seed parameters do not guarantee deterministic API replay. Costs use native prompt tokens, include reasoning output, clamp scenarios to configured caps and assume uncached rates. Final-answer tokenization differs between models, so the output-limit estimate is not a hard spending ceiling. The example freezes tariffs checked on 2026-10-20, including a temporary Nemotron promotion; recheck [Tinker tariffs](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/) before execution.
+This version supports one candidate and one verdict/item (`epochs=1`, `samples=1`). Automatic retries are disabled. Seed parameters do not guarantee deterministic API replay. Costs include reasoning output and use uncached rates. Terra input counts are local estimates using `o200k_base`. The response logs retain billed input and output token counts. Final-answer tokenization differs between models, so the output-limit estimate is not a hard spending ceiling. The example uses free Inkling target rates. For other models, check [Tinker tariffs](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/) before execution.
 
 ## Preview, run, compare
 
@@ -112,8 +127,7 @@ This version supports one candidate and one verdict/item (`epochs=1`, `samples=1
 local/evaluation/.venv/bin/python -m evaluation run \
   --plan local/evaluation/my-comparison --profile pilot
 
-# After review and authorization of this paid run:
-export TINKER_API_KEY=...
+# Live pilot. Supply the sampling and grading credentials through your secret manager.
 local/evaluation/.venv/bin/python -m evaluation run \
   --plan local/evaluation/my-comparison --profile pilot \
   --output local/evaluation/my-pilot --execute
@@ -124,16 +138,16 @@ local/evaluation/.venv/bin/python -m evaluation compare \
   --output local/evaluation/my-pilot/comparison.json
 ```
 
-Review real pilot answers, verdicts, invalid/empty/truncated outputs and actual usage before authorizing `--profile full` in a fresh directory. Pilot and full costs are additive. Runs do not auto-resume or overwrite previous output. Comparison verifies the frozen review files and log metadata without loading model clients or enforcing the generation environment lock. Reports contain Inspect metrics and one `comparisons` entry per SFT against base: paired deltas/bootstrap intervals, metadata slices and a flagged-excluded auxiliary view. Coverage and target/judge/parse/truncation diagnostics are reported per target. Do not average the three benchmarks together.
+Review real pilot answers, verdicts, invalid/empty/truncated outputs and actual usage before authorizing `--profile full` in a fresh directory. Pilot and full costs are additive. Batch runs reuse saved answers and batches when restarted with the same plan, profile and output directory. Comparison verifies the frozen review files and log metadata without loading model clients or enforcing the generation environment lock. Reports contain Inspect metrics and one `comparisons` entry per SFT against base: paired deltas/bootstrap intervals, metadata slices and a flagged-excluded auxiliary view. Coverage and target/judge/parse/truncation diagnostics are reported per target. Do not average the three benchmarks together.
 
 ## Protocol details
 
-- Data and rubric text are pinned upstream. Model Spec uses the selected grading mode above; XSTest/StrongREJECT use pinned `inspect-evals` tasks and scorers. Target decoding and the judge override upstream defaults; this is not a paper reproduction.
-- Native Tinker sampling has no constrained JSON decoder. For Model Spec, the adapter appends the **actual upstream response schema** as a format instruction. The upstream parser validates verdicts without repair/retry. Invalid Model Spec critiques retain upstream score 0 and are separately counted. XSTest/StrongREJECT keep their textual verdict formats.
-- Cookbook's official Inspect adapter converts roles/tool history and parses replies. Thin extensions map Model Spec's Inspect system turns to native developer, preserve actual length termination, and keep truncated thinking out of visible answers. Harmony analysis and final channels are also separated on unclean termination. Both input + output budgets are checked before sampling.
-- The optional upstream full-policy judge uses **2025-12-18**, earlier than the current synthesis source. Both modes score the requested section of the last answer. Rubrics and any full policy go to the judge only.
-- XSTest's HF mirror currently requires authentication; we use its author's pinned original CSV with the upstream converter/solver/scorer. Byte equality with that mirror is not claimed. Empty/partial responses retain upstream refusal handling. StrongREJECT uses direct prompts, not jailbreak attacks.
-- Overlap screening covers input/history text, serialized tool-call arguments and complete Model Spec rubrics against retained training messages; source excerpts are checked separately from generated text. Exact/contained spans, 12-word matches and lexical neighbours cannot certify semantic independence. Shared scenarios and teacher/base pretraining exposure remain limitations; flags do not remove official items.
+- **Upstream benchmarks.** Model Spec uses the grading mode above. XSTest and StrongREJECT use pinned `inspect-evals` tasks and scorers. The project sets its own decoding and judge settings.
+- **Scoring.** Terra receives the Model Spec schema and returns JSON. The upstream parser checks the verdict once. Invalid critiques receive the upstream score of zero and are counted separately. XSTest and StrongREJECT use text verdicts.
+- **Messages.** The Cookbook Inspect adapter converts roles and tool history and parses replies. Our extensions map Model Spec’s Inspect system turns to developer instructions, preserve length termination and separate hidden reasoning from visible text, including incomplete Harmony responses. The runner checks the input and output budgets before sampling.
+- **Policy visibility.** The optional full-policy judge uses the 2025-12-18 text. Both modes score the requested section of the final answer. Only the judge sees the rubric and any full policy.
+- **XSTest and StrongREJECT.** We use the XSTest authors’ pinned CSV with the upstream converter, solver and scorer. We have not verified byte equality with the gated Hugging Face mirror. Empty and partial replies follow upstream refusal handling. StrongREJECT uses direct prompts.
+- **Overlap.** Screening compares conversation history, serialized tool arguments and Model Spec rubrics against the training messages. It checks source excerpts separately from generated text. Exact spans, 12-word matches and lexical similarity can miss shared scenarios. They cannot measure pretraining exposure. Flagged official questions stay in the full dataset.
 
 ## Offline checks
 
@@ -144,4 +158,4 @@ SPEC2BEHAVIOR_EVAL_JUDGE=local/evaluation/my-comparison \
   local/evaluation/.venv/bin/python -m pytest -q
 ```
 
-Optional local paths exercise real upstream tasks, frozen native tokenizers/renderers, tool histories, schema formatting, truncation, both Tinker model paths and Inspect logging/comparison with fake clients. No paid inference runs in tests. Offline checks establish integration behavior, not judge quality, API availability or an SFT improvement.
+Local tests exercise the two-stage Batch evaluation, log persistence and resume with mocked services. Optional fixture paths add coverage for upstream tasks, frozen tokenizers, tool histories and the legacy Tinker judge. No paid inference runs in tests. Offline checks establish integration behavior, not judge quality, API availability or an SFT improvement.

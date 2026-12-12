@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import os
 import sys
 from pathlib import Path
@@ -18,6 +19,9 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 from synthesis.arguments import nonnegative_float, nonnegative_int, optional_positive_int, positive_float, positive_int
+from synthesis.batch import (
+    BASE_URL as OPENAI_BATCH_URL, EFFORTS, MODEL as TERRA, PROVIDER as BATCH, BatchResponsesClient, batch_lock,
+)
 from synthesis.client import (
     DEFAULT_DEEPSEEK_MODEL, DEFAULT_MAX_TOKENS, PROVIDER_DEFAULTS, TOKEN_LIMIT_FIELDS,
     ChatClient, resolve_provider,
@@ -35,6 +39,7 @@ commands:
   run NAME [options]           Run one chain. Use --help after the name for its flags
   run --template FILE [options]
                                Run a file that defines read, prompt, and parse
+  corpus {generate,review}     Generate or review the four SFT collections
   materialize OUTPUT_DIR       Rebuild train.jsonl from jobs.jsonl
 
 --template FILE and --pipeline-file FILE may appear anywhere and may be repeated.
@@ -62,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         return _list(rest)
     if command == "run":
         return _run(rest, implied)
+    if command == "corpus":
+        from synthesis.corpus import main as corpus_main
+
+        return corpus_main(rest)
     if command == "materialize":
         return _materialize(rest)
     print(f"unknown command {command!r}\n", file=sys.stderr)
@@ -153,58 +162,49 @@ def _run(argv: list[str], implied_name: str | None = None) -> int:
             **(dotenv_values(env_file, interpolate=False, encoding="utf-8-sig") if env_file.is_file() else {}),
             **os.environ,
         }
-        if args.provider == "auto":
-            base_url = args.base_url or config.get("OPENAI_BASE_URL") or PROVIDER_DEFAULTS["openai"][0]
-            provider = resolve_provider("auto", base_url)
-            key_env = PROVIDER_DEFAULTS[provider][1]
-            api_key = args.api_key or config.get(key_env) or config.get("OPENAI_API_KEY")
+        if args.provider == BATCH:
+            if args.model not in (None, TERRA) or args.base_url not in (None, OPENAI_BATCH_URL):
+                raise ValueError(f"The Batch preset uses {TERRA} at {OPENAI_BATCH_URL}")
+            if args.max_token_field != "max_tokens":
+                raise ValueError("Batch sets max_output_tokens from --max-tokens")
+            if args.api_key is not None:
+                raise ValueError("Inject OPENAI_API_KEY through the worker environment for Batch")
+            key = os.environ.get("OPENAI_API_KEY")
+            if not args.dry_run and not key:
+                raise ValueError("Missing OPENAI_API_KEY in the worker environment")
+            thinking = getattr(args, "thinking", "default")
+            effort = args.reasoning_effort or ("none" if thinking == "off" else "medium")
+            if args.reasoning_effort is not None and ((thinking == "off" and effort != "none")
+                                                     or (thinking == "on" and effort == "none")):
+                raise ValueError("Conflicting --thinking and --reasoning-effort")
+            client = BatchResponsesClient(args.output / "batch", api_key=key, max_tokens=args.max_tokens,
+                                          effort=effort, timeout=args.timeout)
         else:
-            provider = args.provider
-            default_url, key_env = PROVIDER_DEFAULTS[provider]
-            base_url = args.base_url or default_url
-            api_key = args.api_key or config.get(key_env)
-        hostname = urlsplit(base_url).hostname
-        model = args.model or config.get("SYNTHESIS_MODEL")
-        if not model and provider == "deepseek":
-            model = DEFAULT_DEEPSEEK_MODEL
-        if not args.dry_run and not model:
-            raise ValueError("Pass --model or set SYNTHESIS_MODEL.")
-        thinking = getattr(args, "thinking", "on" if provider in {"deepseek", "openrouter"} else "default")
-        if not args.dry_run and not api_key and hostname in {
-            "api.openai.com", "api.deepseek.com", "openrouter.ai", "eu.openrouter.ai",
-        }:
-            print(f"Pass --api-key or set {key_env}.", file=sys.stderr)
-            return 2
-        client = ChatClient(
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
-            timeout=args.timeout,
-            max_retries=args.max_retries,
-            retry_backoff=args.retry_backoff,
-            max_tokens=args.max_tokens,
-            max_token_field=args.max_token_field,
-            thinking={"default": None, "on": True, "off": False}[thinking],
-            provider=provider,
-        )
+            if args.reasoning_effort is not None:
+                raise ValueError("--reasoning-effort is for the Batch Responses preset")
+            client = _legacy_client(args, config)
+            if client is None:
+                return 2
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 2
 
     async def _execute():
         try:
-            return await run_synthesis(
-                pipeline,
-                args,
-                client,
-                args.output,
-                concurrency=args.concurrency,
-                batch_size=args.batch_size,
-                limit=args.limit,
-                retry_errors=args.retry_errors,
-                overwrite=args.overwrite,
-                dry_run=args.dry_run,
-            )
+            lock = batch_lock(args.output) if args.provider == BATCH and not args.dry_run else nullcontext()
+            with lock:
+                return await run_synthesis(
+                    pipeline,
+                    args,
+                    client,
+                    args.output,
+                    concurrency=args.concurrency,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    retry_errors=args.retry_errors,
+                    overwrite=args.overwrite,
+                    dry_run=args.dry_run,
+                )
         finally:
             await client.aclose()
 
@@ -226,6 +226,43 @@ def _run(argv: list[str], implied_name: str | None = None) -> int:
     return 1 if stats.pending or stats.errors or stats.skipped_errors else 0
 
 
+def _legacy_client(args, config):
+    if args.provider == "auto":
+        base_url = args.base_url or config.get("OPENAI_BASE_URL") or PROVIDER_DEFAULTS["openai"][0]
+        provider = resolve_provider("auto", base_url)
+        key_env = PROVIDER_DEFAULTS[provider][1]
+        api_key = args.api_key or config.get(key_env) or config.get("OPENAI_API_KEY")
+    else:
+        provider = args.provider
+        default_url, key_env = PROVIDER_DEFAULTS[provider]
+        base_url = args.base_url or default_url
+        api_key = args.api_key or config.get(key_env)
+    hostname = urlsplit(base_url).hostname
+    model = args.model or config.get("SYNTHESIS_MODEL")
+    if not model and provider == "deepseek":
+        model = DEFAULT_DEEPSEEK_MODEL
+    if not args.dry_run and not model:
+        raise ValueError("Pass --model or set SYNTHESIS_MODEL.")
+    thinking = getattr(args, "thinking", "on" if provider in {"deepseek", "openrouter"} else "default")
+    if not args.dry_run and not api_key and hostname in {
+        "api.openai.com", "api.deepseek.com", "openrouter.ai", "eu.openrouter.ai",
+    }:
+        print(f"Pass --api-key or set {key_env}.", file=sys.stderr)
+        return None
+    return ChatClient(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        timeout=args.timeout,
+        max_retries=args.max_retries,
+        retry_backoff=args.retry_backoff,
+        max_tokens=args.max_tokens,
+        max_token_field=args.max_token_field,
+        thinking={"default": None, "on": True, "off": False}[thinking],
+        provider=provider,
+    )
+
+
 def _run_parser(pipeline) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=f"python -m synthesis run {pipeline.name}",
@@ -242,7 +279,7 @@ def _run_parser(pipeline) -> argparse.ArgumentParser:
         help="Read key/model settings from this file, or .env in the current directory if present. Environment wins.",
     )
     parser.add_argument(
-        "--provider", choices=("auto", *PROVIDER_DEFAULTS), default="deepseek",
+        "--provider", choices=(BATCH, "auto", *PROVIDER_DEFAULTS), default=BATCH,
         help="Endpoint and key preset; auto uses --base-url or OPENAI_BASE_URL and detects known hosts.",
     )
     parser.add_argument(
@@ -271,6 +308,7 @@ def _run_parser(pipeline) -> argparse.ArgumentParser:
         "--thinking", choices=("default", "on", "off"), default=argparse.SUPPRESS,
         help="Defaults to on for DeepSeek/OpenRouter, server default for OpenAI. 'default' omits the API field.",
     )
+    parser.add_argument("--reasoning-effort", choices=EFFORTS, help="Terra reasoning effort (default medium).")
     parser.add_argument("--timeout", type=positive_float, default=120, help="HTTP timeout in seconds.")
     parser.add_argument(
         "--max-retries",

@@ -7,11 +7,11 @@ import pytest
 
 from evaluation.builder.supplement import execute as supplement, prepare
 from evaluation.builder.pipeline import export, verify
-from test_eval_builder import MockAPI, PROBES, client, execute, workspace
+from test_eval_builder import FOCUS, REVIEW, MockAPI, PROBES, client, execute, request_fields, workspace
 
 
-def parent_run(tmp_path, *, rejected=False):
-    root, parent = workspace(tmp_path)
+def parent_run(tmp_path, *, rejected=False, **settings):
+    root, parent = workspace(tmp_path, **settings)
     row = execute(parent, MockAPI())[0]
     decisions = [dict(id=row['id'], candidate_sha256=row['candidate_sha256'],
         decision='reject' if rejected else 'accept', reviewer='Fixture', reviewer_type='codex',
@@ -45,7 +45,7 @@ def test_source_reuse_fresh_variants_and_no_rebilling(tmp_path):
     before = (parent / 'calls.jsonl').read_bytes()
     api = MockAPI()
     run(output, api, 'probe'); run(output, api, 'remaining'); run(output, api, 'remaining')
-    assert len(api.requests) == 21  # Seven fresh case/probe/review/grade calls each; source stages are cached.
+    assert len(api.requests) == 9  # Each case needs a draft and two validation calls.
     assert (parent / 'calls.jsonl').read_bytes() == before
     rows = [json.loads(line) for line in (output / 'candidates.jsonl').read_text().splitlines()]
     assert len(rows) == 3 and len({row['id'] for row in rows}) == 3
@@ -57,17 +57,14 @@ def test_repair_feedback_is_only_visible_to_author(tmp_path):
     _, output, plan = prepared(tmp_path, rejected=True, cases_per_focus=1, repairs=['toy/section-1'])
     assert plan['jobs'][0]['id'].endswith('/repair-01')
     api = MockAPI(); run(output, api, 'probe')
-    payloads = []
-    for body in api.requests:
-        text, schema = body['messages'][-1]['content'].split('\nJSON_SCHEMA:\n')
-        payloads.append((json.loads(schema)['title'], json.loads(text.split('\n', 1)[1])))
-    author = next(p for title,p in payloads if title == 'Case')
+    payloads = list(map(request_fields, api.requests))
+    author = next(p for title,p in payloads if title == 'Draft')
     assert author['REVISION_FEEDBACK']['independent_review']['candidate_sha256']
     for title,p in payloads:
-        if title != 'Case': assert 'REVISION_FEEDBACK' not in p
-        if title == 'Challenge': assert 'CASE' not in p and 'RUBRIC' not in p
-        if title == 'Grade':
-            assert not {'PROBES','kind','basis','expected_pass','CONSTRUCTION_REQUIREMENTS','SOURCE'} & set(p)
+        if title != 'Draft':
+            assert 'REVISION_FEEDBACK' not in p
+        if title == 'Calibration':
+            assert set(p) == {'SECTION_ID', 'CONVERSATION', 'RUBRIC', 'ANSWERS'}
 
 
 def test_baseline_and_cache_hashes_are_frozen(tmp_path):
@@ -88,7 +85,7 @@ def test_explicit_continuation_skips_failed_call_and_keeps_unknown_reservation(t
     failed = next(row for row in rows if row['state'] == 'failed')
     assert not failed['usage_known'] and failed['cost_usd'] == failed['reservation_usd']
     followup = MockAPI(); run(output, followup, 'continue-1')
-    assert len(followup.requests) == 7
+    assert len(followup.requests) == 3
     finals = [json.loads(line) for line in (output / 'calls.jsonl').read_text().splitlines()]
     assert sum(row['key'] == failed['key'] for row in finals) == 2
     assert json.loads((output / 'continue-1-result.json').read_text())['unstarted_ids'] == []
@@ -102,3 +99,48 @@ def test_remaining_requires_probe_and_budget_stops_before_call(tmp_path):
     api = MockAPI(); run(output, api, 'probe')
     assert not api.requests
     assert json.loads((output / 'probe-result.json').read_text())['state'] == 'paused'
+
+
+def test_supplement_accepts_a_terra_batch_parent(tmp_path):
+    _, parent = parent_run(tmp_path, provider="openai-batch", model="gpt-6.1-terra",
+                           api_key_env="OPENAI_API_KEY", base_url="https://api.openai.com/v1", thinking=None,
+                           input_miss_usd_per_million=0.5, input_hit_usd_per_million=0.5, output_usd_per_million=2.5)
+    options = tmp_path / "options.json"
+    options.write_text(json.dumps({"cases_per_focus": 1}))
+    output = tmp_path / "supplement"
+    plan = prepare(parent, output, options)
+    assert plan["config"]["model"] == "gpt-6.1-terra"
+    assert plan["supplement"]["transport"] == "Batch Responses"
+    assert len(plan["jobs"]) == 1
+
+
+def test_supplement_reads_a_frozen_six_stage_parent_without_executing_its_code(tmp_path):
+    from evaluation.core import canonical_hash
+    from synthesis.io import append_jsonl
+
+    _, parent = parent_run(tmp_path)
+    plan_path = parent / "plan.json"
+    plan = json.loads(plan_path.read_text())
+    plan.pop("plan_sha256")
+    plan["schema_version"] = 1
+    plan["code"] = {str(tmp_path / "old-code.py"): "a" * 64}
+    plan["plan_sha256"] = canonical_hash(plan)
+    plan_path.write_text(json.dumps(plan))
+    identity = "toy/section-1"
+    calls = parent / "calls.jsonl"
+    append_jsonl(calls, dict(key=identity + "/extract", state="complete",
+                            result=dict(focus=FOCUS, omissions=[])))
+    append_jsonl(calls, dict(key=identity + "/point-review", state="complete", result=REVIEW))
+    (parent / "outcomes.jsonl").write_text("")
+    with pytest.raises((ValueError, OSError)):
+        verify(parent)
+
+    options = tmp_path / "options.json"
+    options.write_text('{"cases_per_focus": 1}')
+    output = tmp_path / "supplement"
+    child = prepare(parent, output, options)
+    assert child["schema_version"] == 2
+    assert child["supplement"]["parent_plan_sha256"] == plan["plan_sha256"]
+    api = MockAPI()
+    run(output, api, "probe")
+    assert len(api.requests) == 3

@@ -419,18 +419,11 @@ def test_unrelated_config_is_not_inference_metadata(tmp_path):
     assert load_run_info(tmp_path) is None
 
 
-@pytest.mark.parametrize("environment_key", [None, "test-environment-key"])
-def test_training_credentials_load_checkout_env_without_overriding_environment(tmp_path, monkeypatch, environment_key):
-    import training.infer as infer
-    import os
+def test_training_requires_an_injected_credential(monkeypatch):
+    from training.infer import require_api_key
 
-    # Use only fixture credentials; never read the real checkout's .env.
-    monkeypatch.setattr(infer, "__file__", str(tmp_path / "training" / "infer.py"))
     monkeypatch.delenv("TINKER_API_KEY", raising=False)
-    monkeypatch.delenv("TINKER_PROJECT_ID", raising=False)
-    if environment_key:
-        monkeypatch.setenv("TINKER_API_KEY", environment_key)
-    (tmp_path / ".env").write_text("TINKER_API_KEY=test-file-key\nTINKER_PROJECT_ID=test-project\n")
-    infer.require_api_key()
-    assert os.environ["TINKER_API_KEY"] == (environment_key or "test-file-key")
-    assert os.environ["TINKER_PROJECT_ID"] == "test-project"
+    with pytest.raises(RuntimeError, match="TINKER_API_KEY"):
+        require_api_key()
+    monkeypatch.setenv("TINKER_API_KEY", "test-environment-key")
+    require_api_key()

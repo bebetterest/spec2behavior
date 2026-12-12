@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from synthesis.batch import BatchInterrupted, BatchResponsesClient, bind, digest
 from synthesis.client import ChatClient, TraceCallback, build_chat_body
 from synthesis.io import append_jsonl, drop_incomplete_tail, load_ids, materialize_train, train_row
 from synthesis.messages import normalize_messages
@@ -96,6 +97,18 @@ async def run_synthesis(
         raise ValueError("--limit must be >= 1")
     jobs = _load_jobs(pipeline, args)
     paths = RunPaths(output_dir)
+    batch = isinstance(client, BatchResponsesClient)
+    if batch and not dry_run:
+        if overwrite or retry_errors:
+            raise ValueError("Use a fresh directory for a new Batch attempt; the existing evidence is retained")
+        if not (paths.output_dir / "batch-plan.json").exists() and (paths.api.exists() or paths.jobs.exists()):
+            raise ValueError("Use a fresh Batch output directory for this provider")
+        controls = {key: str(value) for key, value in vars(args).items()
+                    if key not in {"api_key", "concurrency", "batch_size", "limit", "output", "env_file", "dry_run"}}
+        seed = bind(paths.output_dir, {"pipeline": pipeline.name, "jobs": [(job.id, job.input) for job in jobs],
+                                      "controls": controls, "max_tokens": client.max_tokens, "effort": client.effort})
+        for job in jobs:
+            job.input["_batch_seed"] = digest([seed, job.id])[:32]
     if overwrite and not dry_run:
         for path in (paths.jobs, paths.train, paths.errors, paths.failures, paths.api):
             path.unlink(missing_ok=True)
@@ -110,7 +123,7 @@ async def run_synthesis(
         error_ids = load_ids(paths.errors, ignore_incomplete_tail=dry_run) - completed
     done = completed | error_ids
     pending = [job for job in jobs if job.id not in done]
-    selected = pending if limit is None else pending[:limit]
+    selected = [job for job in jobs[:limit] if job.id not in done] if batch else pending[:limit]
     stats = RunStats(
         total=len(jobs),
         skipped=len(jobs) - len(pending),
@@ -127,6 +140,10 @@ async def run_synthesis(
         _log(f"nothing to do: {stats.skipped} jobs already finished, train rows {stats.train_rows}")
         return stats
 
+    # Batch parallelism is controlled by the number of requests per uploaded file.
+    # Give the dispatcher all independent jobs instead of blocking on online limits.
+    if batch:
+        concurrency = batch_size = len(selected)
     semaphore = asyncio.Semaphore(concurrency)
     wrote_lock = asyncio.Lock()
 
@@ -144,9 +161,10 @@ async def run_synthesis(
             tasks = [asyncio.create_task(run_one(job)) for job in window]
             try:
                 await asyncio.gather(*tasks)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, BatchInterrupted):
                 for task in tasks:
                     task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 raise
     finally:
         stats.train_rows = materialize_train(paths.jobs, paths.train)
@@ -173,6 +191,8 @@ async def _generate(
         produced = _as_produced(await pipeline.produce(job, args, client))
         raw_text = produced.raw if isinstance(produced.raw, str) else ""
         return produced.raw, _checked_examples(pipeline.name, job, produced.examples, raw_text)
+    except BatchInterrupted:
+        raise
     except (ParseError, FatalAPIError, RetryableError) as exc:
         return exc
     except Exception as exc:
@@ -283,7 +303,7 @@ def _print_dry_run(
     if request is None:
         _log("dry-run stops before produce(); this pipeline builds its requests there")
         return
-    body = build_chat_body(
+    body = client.body(request) if isinstance(client, BatchResponsesClient) else build_chat_body(
         request,
         model=getattr(client, "model", None),
         max_tokens=getattr(client, "max_tokens", None),
@@ -307,7 +327,7 @@ class _LimitedCompleter:
 
     async def complete(self, request: ChatRequest) -> str:
         async with self._semaphore:
-            if isinstance(self._inner, ChatClient) and self._trace is not None:
+            if isinstance(self._inner, (ChatClient, BatchResponsesClient)) and self._trace is not None:
                 return await self._inner.complete(request, trace=self._trace)
             return await self._inner.complete(request)
 

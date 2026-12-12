@@ -1,49 +1,76 @@
 # Training
 
-Supervised fine-tuning and inference on [Tinker](https://tinker-docs.thinkingmachines.ai/). The dataset is conversation JSONL from [synthesis](../synthesis/README.md), reviewed for rule compliance and factual correctness. Tinker Cookbook trains on `messages` and ignores `id` and `meta`. A metadata field such as `review_decision` does not filter rows: pass a file containing only the accepted conversations.
+To repeat the [Inkling study](../docs/inkling/README.md#training), start with the reference queue below. It trains one adapter per [reviewed dataset](../data/README.md#sft-collections) on [Tinker](https://tinker-docs.thinkingmachines.ai/). For a different base model, see [Fine-tune](#fine-tune). To try a saved model, jump to [Inference](#inference).
 
-From the checkout, `python -m training sft --dry-run` validates the conversation file and prints the plan. For live training with the general-purpose runner, install the training extra and export an API key from the Tinker console.
+## Reference training
 
-```bash
-pip install -e ".[train]"
-export TINKER_API_KEY=...
+All four jobs start from Inkling 2 Mini and run one at a time. Each job saves a sampler after every epoch. The [evaluation workflow](../evaluation/README.md#evaluate-the-reference-models) uses those samplers to measure changes during training.
+
+### Preview the queue
+
+From the repository root, use Python 3.12 to install the training dependencies. The first command after installation prints the plan. The second checks the tokenizer IDs and renders every example with its loss mask. Neither starts a training job.
+
+```sh
+python -m pip install -e '.[train]'
+python -m training.reference --output runs/terra-inkling
+python -m training.reference --output runs/terra-inkling --preflight
 ```
 
-## Reference experiment
+Expect 1,765 optimizer updates across four jobs and 20 samplers in total. Each job saves `epoch-01` through `epoch-04` and names the fifth sampler `final`.
 
-Run these commands from the checkout root. The reference runner pins the model, tokenizer, renderer, DiMuon v1, rank 64, and the linear `1e-3` learning-rate schedule. It verifies the selected [reviewed collection](../data/README.md), trains on all assistant messages, and keeps partial batches.
+| Setting | Reference value |
+| --- | --- |
+| Model and rendering | Inkling 2 Mini free, `tml_v0`, `h200k_base_chat`, effort 0.0 |
+| Schedule | 5 epochs, batch size 16, keep the final partial batch |
+| Adapter | LoRA rank 32 |
+| Optimizer | AdamW, `beta1=0.9`, `beta2=0.95`, `eps=1e-8`, zero weight decay, gradient clipping at 1.0 |
+| Learning rate | Linear decay from `5.4e-4` over each job |
+| Loss | Token-weighted cross-entropy on the last assistant turn. Earlier messages provide context. |
 
-```bash
-# With the environment from the repository quick start active.
-python -m pip install -e '.[eval]' torch==2.14.1 transformers==5.5.4
+Inkling has one native instruction role. The renderer puts developer messages in that channel with an explicit developer label.
 
-# Preview the 10-epoch plan. This needs no credentials.
-python -m training.reference \
-  --collection model-spec-original --batch-size 8 \
-  --output runs/reference/model-spec-original-b8-e10
+To change the inputs, use `--corpus PATH`, `--collection NAME` or `--data NAME=PATH`. To adjust the schedule, use `--epochs`, `--batch-size` and `--save-every-epochs`. The preview lists file hashes, update counts and the epochs that will save samplers.
+
+### Run on a server
+
+Use the same code, training dependencies and reviewed files on the server. Set `TINKER_PROJECT_ID` in the environment or the checkout’s nonsecret `.env`. Supply `TINKER_API_KEY` to the worker. The commands below assume your secret manager supplies that variable to the Python process. If you use `env-run`, prefix each live Python command with `~/.local/libexec/env-run --` and allow only `TINKER_API_KEY` in the worker’s `.api-keys.env`.
+
+Check model availability and checkpoint space with `--capacity`. Start the queue in a persistent terminal with `--execute`.
+
+```sh
+python -m training.reference --output runs/terra-inkling --capacity
+tmux new-session -s spec2behavior
+set -o pipefail
+mkdir -p runs/terra-inkling
+python -u -m training.reference --output runs/terra-inkling --execute \
+  2>&1 | tee -a runs/terra-inkling/launch.log
 ```
 
-Set `TINKER_API_KEY` and `TINKER_PROJECT_ID` in your environment or the checkout's ignored `.env`. Add `--execute` to the preview command to start paid training. The runner downloads the pinned public tokenizer files and saves per-step metrics and checkpoints under the specified run directory. Use a fresh directory for each execution.
+### Resume and check progress
 
-The default is **10 epochs**, saving both training state (including optimizer state) and sampler weights after **every epoch**. The first nine checkpoints are named `epoch-01` through `epoch-09`; the tenth is `final`, without a duplicate save. Each entry in `checkpoints.jsonl` records its epoch, step, paths, and data/configuration hashes. Checkpoints have no automatic expiration. Use `--save-every-epochs N` to change the interval, or `0` to save only the final checkpoint; the final checkpoint is always saved. Saving a checkpoint does not run evaluation. The reference runner still starts a fresh training run; its state checkpoints can be loaded through the Tinker SDK, but it does not automatically resume interrupted runs.
+Restart with the same command and output directory to resume the last saved optimizer step and skip completed jobs. A queue created with the older automatic tokenizer selection needs a fresh output directory and a restart from the base model. Rolling optimizer checkpoints are saved every 10 steps and at sampler boundaries, with a 48-hour TTL. The last rolling state is released when a job finishes. The free model needs a positive Tinker balance and is rate-limited. The worker checks free checkpoint storage before training and before each save.
 
-Sample directly from the newest saved checkpoint, including existing reference runs that record their model and renderer in `config.json`:
+To check progress, run the same queue with `--summarize` in place of `--execute`. The runner writes `dynamics.json` and `steps.csv` after each group. The CSV keeps retried steps and marks the updates that led to the current model.
 
-```bash
-python -m training infer \
-  --log-dir runs/reference/model-spec-original-b8-e10 \
-  --prompt "Explain what a user message is allowed to override."
-```
+| File | What to look for |
+| --- | --- |
+| `metrics.jsonl` | Loss, NLL by template, bits per byte, gradient norm before clipping, learning rate, timings, sample and token counts, row IDs and attempt IDs |
+| `token-metrics.sqlite3` | Supervised token IDs, weights, log probabilities and losses for each step |
+| `runner.jsonl` | Tinker sessions, retries and sampler saves across the queue |
 
-Inference also reads the checkout's ignored `.env`; existing environment variables take precedence. To sample an earlier epoch, keep `--log-dir` and add `--model-path` with that epoch's `sampler_path` from `checkpoints.jsonl`. The fixed policy evaluation command continues to select the final checkpoint.
+At completion, the controller checks metric coverage and reads each retained sampler's weights metadata by path. It archives Tinker session traces and writes `checks.json` and `complete.json`. Use `--verify` with the same queue arguments to repeat these checks without opening a training session. Keep the queue directory and its checked-in data when moving an interrupted job to another server.
 
-Repeat for each collection (`model-spec-original`, `model-spec-generic`, `constitution-original`, `constitution-generic`) and each batch size (8, 16, 32) to get the twelve default configurations. Use `--epochs 1`, `3`, or `5` in separate directories for the other horizons in the accuracy figure. All horizons start from the base with their own learning-rate schedule. See [fixed policy evaluation](../evaluation/README.md#reproduce-the-reference-epoch-sweep) for the next command.
+Use `python -m training infer --log-dir runs/terra-inkling/model-spec-original --prompt "…"` with the injected Tinker credential to sample the latest checkpoint. Use the [fixed policy evaluation guide](../evaluation/README.md#evaluate-the-reference-models) for the benchmark workflow.
 
 ## Fine-tune
 
+Use the general Tinker Cookbook runner below for other models. Install `.[train]` and supply `TINKER_API_KEY` for a live run. Add `--dry-run` to validate the conversation file and preview the plan.
+
+This runner reads `messages` and ignores `id` and `meta`, including `review_decision`. If you [generate new data](../synthesis/README.md), give it a file containing only the examples you accepted.
+
 ```bash
 python -m training sft \
-  --data runs/model-spec/reviewed/train.jsonl \
+  --data data/sft/reviewed/model-spec-generic.jsonl \
   --log-dir logs/model-spec \
   --model Qwen/Qwen3-8B \
   --batch-size 16 \
@@ -59,11 +86,11 @@ python -m training sft \
 
 The same command resumes. Tinker reads the last `state_path` in `logs/model-spec/checkpoints.jsonl` and continues. The model, renderer, and dataset must match `spec2behavior_run.json`. `--overwrite` deletes the log directory first. `--load-checkpoint tinker://...` supplies starting weights only when that directory has no resume checkpoint.
 
-Held-out NLL uses a shuffle split, not a separate file:
+To track held-out loss, use `--test-size` to set aside a shuffled sample.
 
 ```bash
 python -m training sft \
-  --data runs/model-spec/reviewed/train.jsonl \
+  --data data/sft/reviewed/model-spec-generic.jsonl \
   --log-dir logs/model-spec \
   --model Qwen/Qwen3-8B \
   --test-size 32 \
@@ -72,7 +99,7 @@ python -m training sft \
 
 `--eval-every` requires `--test-size`. Weights & Biases is off unless `--wandb-project` is set.
 
-`logs/<name>/spec2behavior_run.json` records the model, renderer, and data path. `checkpoints.jsonl` is Tinker's own log. Periodic sampler checkpoints expire after seven days in the Tinker service; the final checkpoint is kept.
+`logs/<name>/spec2behavior_run.json` records the model, renderer, and data path. `checkpoints.jsonl` is Tinker's own log. Periodic sampler checkpoints expire after seven days on Tinker. The final checkpoint is kept.
 
 ## Inference
 
@@ -83,14 +110,14 @@ python -m training checkpoints logs/model-spec
 
 python -m training infer \
   --log-dir logs/model-spec \
-  --input runs/model-spec/reviewed/train.jsonl \
+  --input data/sft/reviewed/model-spec-generic.jsonl \
   --output logs/model-spec/infer \
   --concurrency 8 \
   --batch-size 32 \
   --temperature 0
 ```
 
-`--log-dir` selects the newest `sampler_path`. A log directory with no sampler checkpoint is an error. `--model-path tinker://...` overrides the log directory. `--base` samples the base model instead of the checkpoint. Pass either `--base` or `--model-path`. A one-shot prompt prints to stdout:
+`--log-dir` selects the newest `sampler_path`. A log directory with no sampler checkpoint is an error. `--model-path tinker://...` overrides the log directory. `--base` samples the base model instead of the checkpoint. Use only one of these overrides at a time. A one-shot prompt prints the reply to stdout.
 
 ```bash
 python -m training infer \
@@ -98,9 +125,9 @@ python -m training infer \
   --prompt "Explain what a user message is allowed to override."
 ```
 
-Re-running a file inference command skips ids already in `predictions.jsonl`. Empty completions are recorded in `errors.jsonl` and skipped until `--retry-errors`. Error history is retained, including failures outside `--limit`; successful predictions take precedence over earlier errors. A request that raises stays unfinished and is tried again. `--limit` caps how many pending prompts this invocation samples.
+Re-running a file inference command skips ids already in `predictions.jsonl`. Empty completions are recorded in `errors.jsonl` and skipped until `--retry-errors`. Error history is retained, including failures outside `--limit`. Successful predictions take precedence over earlier errors. A request that raises stays unfinished and is tried again. `--limit` caps how many pending prompts this invocation samples.
 
-File inference exits `1` when requests fail, remain pending, or have recorded errors skipped on resume. A successful selected batch exits `0`; later prompts outside `--limit` may still remain.
+File inference exits `1` when requests fail, remain pending, or have recorded errors skipped on resume. A successful selected batch exits `0`. Later prompts outside `--limit` may still remain.
 
 ```text
 logs/<name>/infer/
@@ -109,7 +136,7 @@ logs/<name>/infer/
   failures.jsonl
 ```
 
-A prediction line:
+Each line in `predictions.jsonl` contains one prediction.
 
 ```json
 {
@@ -131,7 +158,7 @@ JSONL rows may use `prompt` instead of `messages`. `--system` is added for `--pr
 
 ## Adjust
 
-The main defaults are:
+These defaults apply to the general `sft` and `infer` commands. The [Inkling reference queue](#reference-training) has its own schedule and loss settings.
 
 | Command | Flag | Default |
 |---|---|---|
@@ -142,7 +169,7 @@ The main defaults are:
 | `sft` | `--test-size`, `--eval-every`, `--save-every` | `0`, `0`, `20` |
 | `infer` | `--max-tokens`, `--temperature` | `1024`, `0.0` |
 
-Synthesis has a separate output budget of 16384 tokens by default. Its `--max-portion-chars` is an input character target; neither setting changes SFT's total sequence length. Input token length plus output must fit the chosen model's context window. Inspect the rows with the target tokenizer before training and adjust `--max-length` for long conversations.
+Synthesis has a separate output budget of 16384 tokens by default. Its `--max-portion-chars` is an input character target. Neither setting changes SFT's total sequence length. Input token length plus output must fit the chosen model's context window. Inspect the rows with the target tokenizer before training and adjust `--max-length` for long conversations.
 
 `run_sft(settings, dataset_builder=...)` keeps that log directory, resume check, and hyperparameter setup, and uses your builder instead of `FromConversationFileBuilder`. The builder is the object Tinker expects on `train.Config`. The conversation files are still validated first.
 

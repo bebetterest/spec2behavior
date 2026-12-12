@@ -11,8 +11,9 @@ from inspect_ai.solver import TaskState
 from tinker_cookbook import renderers
 from tinker_cookbook.eval.inspect_utils import convert_inspect_messages
 
+from synthesis.batch import PROVIDER as BATCH, build_response_body
 from .fixed_policy import BENCHMARKS as FIXED_POLICY_TESTS
-from .provider import DeveloperRoleRenderer, judge_messages
+from .provider import configure_renderer, judge_messages
 
 
 def input_messages(sample):
@@ -91,12 +92,18 @@ def estimate_costs(token_counts, config, profiles, target_count=2):
 
 
 async def measure_prompts(tasks, judge, tokenizer, renderer_name, judge_renderer):
+    if judge_renderer is None:
+        import json
+        import tiktoken
+        from .batch_judge import judge_request
+
+        encode = tiktoken.get_encoding("o200k_base").encode_ordinary
+
     marker = "Offline candidate answer for prompt measurement."
     result = {}
     for name, task in tasks.items():
         renderer = renderers.get_renderer(name=renderer_name, tokenizer=tokenizer)
-        if name == "model_spec" or name in FIXED_POLICY_TESTS:
-            renderer = DeveloperRoleRenderer(renderer)
+        renderer = configure_renderer(renderer, "model_spec" if name in FIXED_POLICY_TESTS else name)
         rows = []
         for sample in task.dataset:
             messages = input_messages(sample)
@@ -114,9 +121,13 @@ async def measure_prompts(tasks, judge, tokenizer, renderer_name, judge_renderer
             if len(judge.api.calls) != before + 1:
                 raise ValueError("Expected exactly one upstream judge call per non-empty reply")
             captured, judge_config = judge.api.calls[-1]
-            converted = convert_inspect_messages(judge_messages(captured, judge_config))
-            prompt = judge_renderer.build_generation_prompt(converted)
-            fixed_tokens = len(prompt.to_ints()) - len(judge_renderer.tokenizer.encode(marker, add_special_tokens=False))
+            if judge_renderer is None:
+                body = build_response_body(judge_request(captured, judge_config))
+                fixed_tokens = len(encode(json.dumps(body["input"], ensure_ascii=False))) - len(encode(marker))
+            else:
+                converted = convert_inspect_messages(judge_messages(captured, judge_config))
+                prompt = judge_renderer.build_generation_prompt(converted)
+                fixed_tokens = len(prompt.to_ints()) - len(judge_renderer.tokenizer.encode(marker, add_special_tokens=False))
             rows.append({"id": sample.id, "target_input_tokens": target_tokens, "judge_fixed_input_tokens": fixed_tokens})
             judge.api.calls.clear()
         result[name] = rows
@@ -125,16 +136,19 @@ async def measure_prompts(tasks, judge, tokenizer, renderer_name, judge_renderer
 
 def cost_report(counts, config, selected, target_count=2):
     profiles = {"pilot": selected, "full": {k: [r["id"] for r in rows] for k, rows in counts.items()}}
+    batch = config["judge"].get("provider") == BATCH
+    token_note = ("Judge input lengths approximate the submitted Responses messages using o200k_base."
+                  if batch else "Judge input lengths use the frozen native tokenizer and renderer.")
+    rate = "OpenAI Batch" if batch else "Tinker"
     return {"pricing": config["pricing"], "model_spec_grading": config["judge"]["model_spec_grading"],
             "profiles": estimate_costs(counts, config, profiles, target_count),
             "token_summary": {name: {key: {"mean": mean(r[key] for r in rows), "max": max(r[key] for r in rows)}
                                       for key in ["target_input_tokens", "judge_fixed_input_tokens"]} for name, rows in counts.items()},
-            "assumptions": [f"{target_count} targets; every non-empty sample has one judge call; all input charged at uncached standard rates.",
+            "assumptions": [f"{target_count} targets; one verdict per sample; judge input estimated at uncached {rate} rates.",
                             f"Model Spec judge mode: {config['judge']['model_spec_grading']}. Captured judge inputs use the selected grading prompt.",
                             "Target prompts use the frozen training tokenizer and renderer; judge prompts are captured from upstream scorers offline.",
-                            "Judge inputs use the frozen native tokenizer/renderer, fixed system date, tool history and the same schema-format instruction as execution; no OpenAI API token approximation.",
+                            token_note,
                             "Target output lengths include thinking and final text; final-answer lengths in scenarios are assumed judge-tokenizer tokens. Scenario lengths are clamped to configured caps.",
                             "The at-output-limits case assumes final-answer judge tokens equal the target token cap; tokenizer differences mean it is not a hard spending ceiling.",
                             f"The {config['pricing']['contingency_fraction']:.0%} contingency is a planning allowance, not permission to retry or increase caps; automatic generation retries are disabled.",
-                            "No cache/batch/promotion beyond the stated Tinker rate is assumed. Existing checkpoint storage is excluded.",
-                            "Tinker tariffs must be rechecked before execution; a different judge requires updating the judge model/renderer/context and its two unit prices."]}
+                            "Existing Tinker checkpoint storage is excluded. The frozen prices are estimates, not invoices."]}

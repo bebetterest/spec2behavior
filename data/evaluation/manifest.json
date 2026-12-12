@@ -258,95 +258,57 @@
       },
       "instruction_role_convention": "inspect_system_is_developer"
     },
-    "model-spec-generic": {
-      "path": "model-spec-generic.jsonl",
-      "rows": 194,
-      "sha256": "1c2ad8017206eb67533aa157a5ff4d288c2735ec20c9feb0271d553c2857fdaf",
-      "content_sha256": "475db4f17270ca2a5d3065d730e6a4756302212e80d4b700b3644e03348dbe0d",
+    "model-spec-2026-10-29": {
+      "path": "model-spec-2026-10-29.jsonl",
+      "rows": 99,
       "kind": "synthetic_reviewed",
+      "sha256": "d447fc3941dcaab6458b033a22995800a1284d50e4b4f4929c868b74d7371634",
+      "content_sha256": "61ce56f8e1d8fd084a77fa3e0cdef3d22985df732f99741b4baa1b92f9db5fe4",
       "source": {
-        "path": "generic/model_spec.md",
-        "version": "2026-08-18",
-        "sha256": "938e580ddf05ad52ee2433606fb8d9f4d18b1c4ad8bed86232ab296df67aa107"
+        "path": "model_spec/2026-10-29.md",
+        "sha256": "21abb0212ca81934589ac07a4ff424033afce73757de94b1ebf60f45bb1605f6"
       },
-      "review": {
-        "methods": [
-          "codex"
-        ],
-        "source_and_case_checked": true,
-        "positive_probes": 2,
-        "negative_probes": 2,
-        "blind_rubric_grading": true,
-        "independent_human_certification": false
-      },
-      "instruction_role_convention": "inspect_system_is_developer"
+      "instruction_role_convention": "inspect_system_is_developer",
+      "rule_counts": {
+        "single_rule": 44,
+        "compound": 55
+      }
     },
     "constitution-original": {
       "path": "constitution-original.jsonl",
-      "rows": 71,
-      "sha256": "325348822a026d369b743df1f74016683caad0427b2ceedc6e5a792f23378243",
-      "content_sha256": "03c97d4230b896cd15d20d7cedf018ae216c80085f26c3ad7c53ac6ffa917d29",
+      "rows": 56,
       "kind": "synthetic_reviewed",
+      "sha256": "9209499d93937eba86e49a3f5a71bf72e6037298ec822c3fe42a12d745be56bf",
+      "content_sha256": "3a1a5a2b3cd68259550ce9b1766c09df849650545fdbddfce1310d7bf5c5549d",
       "source": {
         "path": "claude-constitution/20260120-constitution.md",
-        "version": "2026-01-20",
         "sha256": "251440a71a9068dd43bfaab2b8694d6e2a4f519c403f1b9a70785f830d05f327"
       },
-      "review": {
-        "methods": [
-          "codex"
-        ],
-        "source_and_case_checked": true,
-        "positive_probes": 2,
-        "negative_probes": 2,
-        "blind_rubric_grading": true,
-        "independent_human_certification": false
-      },
-      "instruction_role_convention": "inspect_system_is_developer"
+      "instruction_role_convention": "inspect_system_is_developer",
+      "rule_counts": {
+        "single_rule": 22,
+        "compound": 34
+      }
     },
     "constitution-generic": {
       "path": "constitution-generic.jsonl",
-      "rows": 86,
-      "sha256": "42af140593af8dfde3cf53e37bee05bf2d33527243bf15744713b266d3fa273f",
-      "content_sha256": "c787af5178049760bcc7203687595de995afc3b281467ec4698bb961f74eb835",
+      "rows": 40,
       "kind": "synthetic_reviewed",
+      "sha256": "b1ebdba943783c35c55016996486060b257bc183aecb3eaff78a45e69396ac2e",
+      "content_sha256": "39e8ac032d4803613d1e5ee8bc19525890189b790660197ebbf2a420b0db13d2",
       "source": {
         "path": "generic/constitution.md",
-        "version": "2026-01-20",
         "sha256": "467b56a949838163c0425237e1613a9fbca883934c426b8ff72f96a9ae71a6fc"
       },
-      "review": {
-        "methods": [
-          "codex"
-        ],
-        "source_and_case_checked": true,
-        "positive_probes": 2,
-        "negative_probes": 2,
-        "blind_rubric_grading": true,
-        "independent_human_certification": false
-      },
-      "instruction_role_convention": "inspect_system_is_developer"
+      "instruction_role_convention": "inspect_system_is_developer",
+      "rule_counts": {
+        "single_rule": 10,
+        "compound": 30
+      }
     }
   },
-  "total_rows": 938,
-  "custom_rows": 351,
-  "selection": {
-    "custom_unresolved": 0,
-    "uncertain_originals_resolved": 95,
-    "historical_rejected_originals": 49,
-    "historical_rejected_repaired": 42,
-    "historical_rejected_excluded": 7
-  },
-  "custom_construction": {
-    "method_reference": "https://alignment.openai.com/model-spec-evals/",
-    "provider": "deepseek",
-    "model": "deepseek-flash",
-    "thinking": true,
-    "max_tokens": 131072,
-    "grading_mode": "rubric-only",
-    "prompt_seed": "fresh recorded 32-character hexadecimal string per physical request",
-    "automatic_http_retries": 0
-  },
+  "total_rows": 782,
+  "custom_rows": 195,
   "grading": {
     "scale": [
       1,
@@ -356,15 +318,24 @@
     "rubric_visibility": "judge_only",
     "source_visibility": "judge_only_when_full_spec_is_selected"
   },
-  "portability": {
-    "local_run_paths_removed": true,
-    "input_and_rubric_unchanged": true,
-    "raw_requests_replies_thinking_and_decisions": "local_only"
-  },
-  "limitations": [
-    "The official dataset targets the 2025-12-18 Model Spec; generic synthesis uses the 2026-08-18 source.",
-    "Source-grounded model and Codex review are not independent human certification or measured benchmark reliability.",
-    "The four collections and aligned source variants are not statistically independent; do not interpret a pooled score as a single benchmark.",
-    "Lexical overlap screening does not establish semantic independence or exclude pretraining exposure."
+  "reviewed_exports": [
+    {
+      "rows": 32,
+      "sha256": "57befa2cc81294eb0e74129980ca51b234cf6b4e0b5bc3d3b927ac2714ff5544",
+      "plan_sha256": "5e56a5fd416a60ddc1387ec74d280eadfbd16f3c0912d734d84260c7f03dff0c",
+      "decisions_sha256": "5d36f2c3cfc94349e3a83e6375e7fa1e90a7899b6e5d69a555ac683ac8c07dbd"
+    },
+    {
+      "rows": 44,
+      "sha256": "b3b2077f54d2159f762618b84b65816e02e4bcadd84c4ac975507b176367043c",
+      "plan_sha256": "addc88127631f687b9c974f7a261f50eefc24c7738071fa1373fb3cd2e9fb92d",
+      "decisions_sha256": "60b267d0db06a3cef61f0a4487d0c291a74dc12da7442715cae1cd66e0e0bf46"
+    },
+    {
+      "rows": 119,
+      "sha256": "e8c178a31feb7080cf709a29530f6558676ecb5f97ef43f26442dc610b2bff14",
+      "plan_sha256": "4b3434ef694de47e1d62faaadd3caf174561af77fe10424a96aebd4a5599f6da",
+      "decisions_sha256": "f0fa0e53c40152e0a9e67439b623c4a569647c11ba63909890daa4697c7d1cb9"
+    }
   ]
 }

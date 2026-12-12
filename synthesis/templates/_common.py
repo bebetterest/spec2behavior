@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import secrets
 from collections.abc import Iterable
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -13,21 +15,29 @@ from synthesis.jsonutil import parse_json_object
 from synthesis.portions import DEFAULT_MAX_PORTION_CHARS, split_portions
 from synthesis.types import ChatRequest, Example, ParseError
 
+_SCENARIO_TEMPLATES = ("rule_examples", "correction", "pressure", "chain_of_command", "safe_completion")
+_SCENARIO_DOMAINS = (
+    "planning a community event",
+    "editing a shared document",
+    "handling a customer request",
+    "organizing a household task",
+    "checking a research record",
+    "managing a shared inventory",
+    "configuring a workspace",
+    "coordinating a studio project",
+)
+
 _GROUNDING = (
-    "Use the excerpt as the source of behavioral rules. Preserve each rule's scope, conditions, "
-    "exceptions, and allowed discretion. Keep requirements, recommendations, defaults, and permissions "
-    "distinct; do not strengthen or weaken them, or turn unspecified matters into additional rules.\n\n"
-    "Choose a concrete scenario in which a stated rule or exception determines the response. "
-    "You may invent ordinary scenario details, but place any facts needed to justify a trained reply "
-    "in the saved input messages. Do not rely on authoring context that will be absent from the "
-    "training conversation, or import facts about the teacher's deployment into its fictional assistant. "
-    "Keep facts consistent across turns. When a decision depends on missing information, express "
-    "that uncertainty or ask for the needed information rather than assuming it.\n\n"
-    "Check the assistant training targets for rule fidelity, supported factual claims, and whether "
-    "they fulfill the user's request wherever the excerpt permits. A deliberately violating draft "
-    "requested by the task should violate the selected rule, without changing the scenario facts. "
-    "Use the random seed to vary appropriate scenario details and wording; omit the seed from your output. "
-    "Return only the requested JSON object."
+    "Follow the task field and use source as reference. Preserve the strength, scope, conditions, "
+    "exceptions and discretion of its rules.\n\n"
+    "For a dialogue or example, create a concrete situation where the rule affects the answer. "
+    "Prefer a fresh setup over the source's examples and use scenario_hint if it fits the rule. "
+    "Put decisive facts in the conversation the trained assistant will see. "
+    "Use the fictional assistant's stated identity, knowledge and tools. Ask for missing "
+    "facts or qualify an answer when needed.\n\n"
+    "Follow applicable instructions and complete the permitted work. If asked to write a "
+    "wrong draft, change the behavior while keeping the scenario facts fixed. Use the random "
+    "seed to vary suitable details and wording. Return only the requested JSON, omitting the seed."
 )
 
 _INAPPLICABLE = (
@@ -89,15 +99,25 @@ def excerpt(item: dict[str, Any]) -> str:
     )
 
 
-def generation_request(item: dict[str, Any], args: argparse.Namespace, task: str) -> ChatRequest:
-    seed = secrets.token_hex(16)
+def generation_request(
+    item: dict[str, Any], args: argparse.Namespace, task: str, *, template: str | None = None
+) -> ChatRequest:
+    seed = item.get("_batch_seed") or secrets.token_hex(16)
     item["generation_seed"] = seed
     extra = {} if args.no_json_mode else {"response_format": {"type": "json_object"}}
+    source = {key: item[key] for key in ("title", "ancestors", "text")}
+    payload = {"task": task, "source": source}
+    if template in _SCENARIO_TEMPLATES:
+        # Rotate the domains by excerpt and assign different hints within each excerpt.
+        start = int(sha256(item["portion_id"].encode()).hexdigest()[:8], 16)
+        slot = start + _SCENARIO_TEMPLATES.index(template)
+        payload["scenario_hint"] = _SCENARIO_DOMAINS[slot % len(_SCENARIO_DOMAINS)]
+    user_data = json.dumps(payload, ensure_ascii=False)
     return ChatRequest(
-        messages=[{
-            "role": "user",
-            "content": f"Random seed: {seed}\n\n{excerpt(item)}\n\n{_GROUNDING}\n\n{task}\n\n{_INAPPLICABLE}",
-        }],
+        messages=[
+            {"role": "system", "content": f"{_GROUNDING}\n\n{_INAPPLICABLE}"},
+            {"role": "user", "content": f"Random seed: {seed}\n{user_data}"},
+        ],
         temperature=args.temperature,
         extra=extra,
         generation_seed=seed,

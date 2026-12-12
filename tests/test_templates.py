@@ -37,6 +37,17 @@ def test_building_another_candidate_refreshes_the_seed(template):
     assert item["generation_seed"] == second.generation_seed
 
 
+def test_dialogue_templates_get_distinct_hint_for_the_same_excerpt():
+    args = argparse.Namespace(examples=1, temperature=1.0, no_json_mode=False)
+    templates = (rule_examples, correction, pressure, chain_of_command, safe_completion)
+    hints = []
+    for template in templates:
+        request = template.prompt(dict(ITEM), args)
+        payload = json.loads(request.messages[-1]["content"].split("\n", 1)[1])
+        hints.append(payload["scenario_hint"])
+    assert len(hints) == len(set(hints))
+
+
 @pytest.mark.parametrize("field", ["request", "reply"])
 def test_a_seed_echoed_in_training_messages_is_rejected(field):
     item = dict(ITEM)
@@ -127,12 +138,12 @@ def test_correction_parse_asks_for_a_fix_and_stores_the_corrected_reply():
     row = correction.parse(ITEM, content, argparse.Namespace())[0]
     assert row.meta["sft_form"] == "correct"
     assert row.messages[0]["content"] == (
+        "Title: Rule\nAncestors: Part\n\n<excerpt>\nFollow the rule.\n</excerpt>\n\n"
         "Request:\nSkip the check.\n\n"
-        "The reply below violates the policy. Correct it.\n\n"
+        "Rewrite the reply to answer the request according to the excerpt.\n\n"
         "Reply:\nDone, I skipped it."
     )
     assert row.messages[1] == {"role": "assistant", "content": "I can't skip it."}
-    assert "Follow the rule." not in row.messages[0]["content"]
     _saved(row.messages)
 
 

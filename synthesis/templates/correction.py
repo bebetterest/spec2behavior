@@ -1,6 +1,6 @@
 """From one excerpt, write a request, a violating reply, and a corrected reply.
 
-The training row shows the request and the violating reply, and the assistant
+The training row shows the excerpt, request and violating reply. The assistant
 message is only the correction.
 """
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from synthesis.templates._common import (
     add_arguments,
+    excerpt,
     generation_request,
     load_object,
     read,
@@ -30,7 +31,7 @@ _TASK = (
 
 
 def prompt(item: dict[str, Any], args: argparse.Namespace) -> ChatRequest:
-    return generation_request(item, args, _TASK)
+    return generation_request(item, args, _TASK, template=name)
 
 
 def parse(item: dict[str, Any], content: str, args: argparse.Namespace) -> list[Example]:
@@ -40,8 +41,8 @@ def parse(item: dict[str, Any], content: str, args: argparse.Namespace) -> list[
     wrong = require_text(data, "wrong_reply", content)
     correct = require_text(data, "correct_reply", content)
     user = (
-        f"Request:\n{request}\n\n"
-        "The reply below violates the policy. Correct it.\n\n"
+        f"{excerpt(item)}\n\nRequest:\n{request}\n\n"
+        "Rewrite the reply to answer the request according to the excerpt.\n\n"
         f"Reply:\n{wrong}"
     )
     return [

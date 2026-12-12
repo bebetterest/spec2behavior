@@ -12,16 +12,28 @@ from inspect_ai.model import GenerateConfig, Model, ModelAPI, ModelOutput
 from inspect_ai.model._registry import modelapi_register
 from tinker_cookbook.eval.inspect_utils import InspectAPIFromTinkerSampling
 from tinker_cookbook import renderers
+from training.inkling import MINI_PROBE_IDS, MINI_TOKENIZER, RENDERER as INKLING_RENDERER, generation_kwargs, mini_tokenizer
 
 _response = ContextVar("evaluation_sample_response", default=None)
 
 
 def register_local_tokenizer(model: str, snapshot: Path):
     """Use the training run's frozen tokenizer, with no Hugging Face request."""
-    from transformers import AutoTokenizer
     from tinker_cookbook.tokenizer_utils import register_tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(str(snapshot), local_files_only=True)
+    if (snapshot / "native.json").is_file():
+        from importlib.metadata import version
+
+        manifest = json.loads((snapshot / "native.json").read_text())
+        if manifest["model"] != model or any(version(name) != expected for name, expected in manifest["dependencies"].items()):
+            raise ValueError("Native tokenizer dependencies differ from training")
+        if manifest.get("tokenizer") != MINI_TOKENIZER or manifest.get("probe_ids") != list(MINI_PROBE_IDS):
+            raise ValueError("Inkling Mini evaluation requires the verified H200k tokenizer snapshot")
+        tokenizer = mini_tokenizer(model)
+    else:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(str(snapshot), local_files_only=True)
     register_tokenizer(model, lambda: tokenizer)
     return tokenizer
 
@@ -29,46 +41,64 @@ def register_local_tokenizer(model: str, snapshot: Path):
 class DeveloperRoleRenderer:
     """Honor Model Spec dataset's documented Inspect-system = developer convention."""
 
-    def __init__(self, renderer):
+    def __init__(self, renderer, *, map_system=True):
         self.renderer = renderer
+        self.map_system = map_system
 
     def __getattr__(self, name):
         return getattr(self.renderer, name)
 
     def build_generation_prompt(self, messages, *args, **kwargs):
-        mapped = [dict(m, role="developer") if m["role"] == "system" else m for m in messages]
-        return self.renderer.build_generation_prompt(mapped, *args, **kwargs)
+        mapped = [dict(m, role="developer") if self.map_system and m["role"] == "system" else m for m in messages]
+        mapped, options = generation_kwargs(getattr(self.renderer, "renderer_name", None), mapped)
+        return self.renderer.build_generation_prompt(mapped, *args, **{**options, **kwargs})
 
 
 class RecordingSamplingClient:
-    def __init__(self, client, context_window=None):
+    def __init__(self, client, context_window=None, *, fit_output_to_context=False):
         self.client = client
         self.context_window = context_window
+        self.fit_output_to_context = fit_output_to_context
+
+    async def sample(self, **kwargs):
+        prompt_tokens = len(kwargs["prompt"].to_ints())
+        params = kwargs["sampling_params"]
+        if self.context_window and prompt_tokens + params.max_tokens > self.context_window:
+            remaining = self.context_window - prompt_tokens
+            if not self.fit_output_to_context or remaining < 1:
+                raise ValueError("Prompt plus output cap exceeds the configured context window")
+            params = params.model_copy(update={"max_tokens": remaining})
+            kwargs["sampling_params"] = params
+        submit = getattr(self.client, "sample", None) or self.client.sample_async
+        response = await submit(**kwargs)
+        _response.set((response, kwargs["prompt"], params.max_tokens))
+        return response
 
     async def sample_async(self, **kwargs):
-        if self.context_window and len(kwargs["prompt"].to_ints()) + kwargs["sampling_params"].max_tokens > self.context_window:
-            raise ValueError("Prompt plus output cap exceeds the configured context window")
-        response = await self.client.sample_async(**kwargs)
-        _response.set((response, kwargs["prompt"]))
-        return response
+        return await self.sample(**kwargs)
 
 
 def configure_renderer(renderer, task_name, renderer_date=None):
     if renderer_date and hasattr(renderer, "current_date"):
         renderer.current_date = renderer_date
-    return DeveloperRoleRenderer(renderer) if task_name in {"model_spec", "judge"} else renderer
+    map_system = task_name in {"model_spec", "judge"}
+    if map_system or getattr(renderer, "renderer_name", None) == INKLING_RENDERER:
+        return DeveloperRoleRenderer(renderer, map_system=map_system)
+    return renderer
 
 
 class PairedTinkerAPI(InspectAPIFromTinkerSampling):
     """Retain upstream conversion/parsing; add role mapping and termination evidence.
 
-    Cookbook 0.5.7 labels every completion as 'stop'. Keep its generation path
+    Keep the Cookbook generation path
     but expose the service's length termination and the original decoded reply.
     A ContextVar isolates evidence across concurrent samples.
     """
 
-    def __init__(self, *, task_name: str, sampling_client, renderer_date=None, context_window=None, **kwargs):
-        super().__init__(sampling_client=RecordingSamplingClient(sampling_client, context_window), **kwargs)
+    def __init__(self, *, task_name: str, sampling_client, renderer_date=None, context_window=None,
+                 fit_output_to_context=False, **kwargs):
+        super().__init__(sampling_client=RecordingSamplingClient(
+            sampling_client, context_window, fit_output_to_context=fit_output_to_context), **kwargs)
         self.harmony = kwargs["renderer_name"].startswith("gpt_oss")
         self.renderer = configure_renderer(self.renderer, task_name, renderer_date)
 
@@ -79,8 +109,9 @@ class PairedTinkerAPI(InspectAPIFromTinkerSampling):
             captured = _response.get()
             if captured is None:
                 raise RuntimeError("Missing Tinker sampling evidence")
-            response, prompt = captured
-            thinking_prefix = bool(re.search(r"<think>\s*$", self.renderer.tokenizer.decode(prompt.to_ints()[-16:])))
+            response, prompt, output_cap = captured
+            prompt_ids = prompt.to_ints()
+            thinking_prefix = bool(re.search(r"<think>\s*$", self.renderer.tokenizer.decode(prompt_ids[-16:])))
             raw = []
             for choice, sequence in zip(output.choices, response.sequences, strict=True):
                 _, parsed = self.renderer.parse_response(sequence.tokens)
@@ -104,7 +135,7 @@ class PairedTinkerAPI(InspectAPIFromTinkerSampling):
                             "unclosed_thinking": thinking_prefix and "</think>" not in text,
                             "text": text})
             output.completion = output.choices[0].message.text
-            output.metadata = {"tinker_sequences": raw}
+            output.metadata = {"tinker_sequences": raw, "prompt_tokens": len(prompt_ids), "max_output_tokens": output_cap}
             return output
         finally:
             _response.reset(token)

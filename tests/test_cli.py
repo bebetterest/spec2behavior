@@ -10,7 +10,9 @@ from synthesis.client import ChatClient
 
 
 def _generation_seed(body):
-    line = body["messages"][0]["content"].splitlines()[0]
+    system, user = body.get("messages", body.get("input"))
+    assert (system["role"], user["role"]) == ("system", "user")
+    line = user["content"].splitlines()[0]
     assert line.startswith("Random seed: ")
     seed = line.removeprefix("Random seed: ")
     assert re.fullmatch(r"[0-9a-f]{32}", seed)
@@ -182,7 +184,7 @@ def test_retrying_a_failed_job_creates_and_records_a_new_seed(
         **kwargs, transport=httpx.MockTransport(handler), trust_env=False,
     ))
     command = ["run", "reflection", "--source", str(source), "--output", str(output),
-               "--api-key", "test-key", "--max-retries", "0"]
+               "--provider", "deepseek", "--api-key", "test-key", "--max-retries", "0"]
     assert main(command) == 1
     first_seed = _generation_seed(sent[0])
     failure = json.loads((output / history).read_text())
@@ -223,15 +225,17 @@ def test_dry_run_prints_a_request_and_writes_nothing(tmp_path: Path, capsys):
     assert "policy.md/rule/0" in captured.err
     assert "Follow the rule." in captured.err
     body = json.loads(captured.err.split("request body:\n", 1)[1])
-    assert body["max_tokens"] == 16384
-    assert body["temperature"] == 1.0
-    assert body["model"] == "deepseek-flash"
-    assert body["thinking"] == {"type": "enabled"}
-    assert "Write 1 pair." in body["messages"][0]["content"]
+    assert body["max_output_tokens"] == 16384
+    assert "temperature" not in body
+    assert body["model"] == "gpt-6.1-terra"
+    assert body["reasoning"] == {"effort": "medium", "summary": "auto"}
+    payload = json.loads(body["input"][-1]["content"].split("\n", 1)[1])
+    assert "Write 1 pair." in payload["task"]
+    assert payload["source"]["text"] == "Follow the rule."
     _generation_seed(body)
 
 
-def test_default_run_uses_deepseek_flash_with_thinking(tmp_path, monkeypatch, capsys):
+def test_explicit_deepseek_uses_flash_with_thinking(tmp_path, monkeypatch, capsys):
     source = tmp_path / "policy.md"
     source.write_text("# Rule\n\nFollow the rule.\n", encoding="utf-8")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
@@ -249,7 +253,8 @@ def test_default_run_uses_deepseek_flash_with_thinking(tmp_path, monkeypatch, ca
     monkeypatch.setattr("synthesis.cli.ChatClient", lambda **kwargs: ChatClient(
         **kwargs, transport=httpx.MockTransport(handler), trust_env=False,
     ))
-    command = ["run", "reflection", "--source", str(source), "--output", str(tmp_path / "out")]
+    command = ["run", "reflection", "--source", str(source), "--output", str(tmp_path / "out"),
+               "--provider", "deepseek"]
     assert main(command + ["--dry-run"]) == 0
     preview = json.loads(capsys.readouterr().err.split("request body:\n", 1)[1])
     assert preview["model"] == "deepseek-flash"
@@ -269,7 +274,8 @@ def test_default_run_uses_deepseek_flash_with_thinking(tmp_path, monkeypatch, ca
 def test_dry_run_can_switch_token_field_or_use_provider_defaults(tmp_path, capsys):
     source = tmp_path / "policy.md"
     source.write_text("# Rule\n\nFollow the rule.\n", encoding="utf-8")
-    command = ["run", "reflection", "--source", str(source), "--output", str(tmp_path / "out"), "--dry-run"]
+    command = ["run", "reflection", "--source", str(source), "--output", str(tmp_path / "out"),
+               "--provider", "deepseek", "--dry-run"]
     assert main(command + ["--max-token-field", "max_completion_tokens", "--max-tokens", "512"]) == 0
     body = json.loads(capsys.readouterr().err.split("request body:\n", 1)[1])
     assert body["max_completion_tokens"] == 512
@@ -437,7 +443,7 @@ def test_auto_mode_preserves_the_legacy_generic_key(tmp_path, monkeypatch):
 def test_bad_endpoint_is_reported_without_writing(tmp_path, capsys):
     output = tmp_path / "out"
     assert main(["run", "reflection", "--source", "missing.md", "--output", str(output),
-                 "--base-url", "http://[", "--dry-run"]) == 2
+                 "--provider", "auto", "--base-url", "http://[", "--dry-run"]) == 2
     assert "Invalid IPv6 URL" in capsys.readouterr().err
     assert not output.exists()
 
@@ -484,7 +490,7 @@ def test_truncation_reports_failure_and_can_be_retried_without_losing_successes(
         **kwargs, transport=httpx.MockTransport(handler), trust_env=False,
     ))
     command = ["run", "rule_examples", "--source", str(source), "--output", str(output),
-               "--model", "demo", "--base-url", "https://example.com/v1", "--max-tokens", "512"]
+               "--provider", "auto", "--model", "demo", "--base-url", "https://example.com/v1", "--max-tokens", "512"]
     assert main(command) == 1
     error = json.loads((output / "errors.jsonl").read_text())
     assert "finish_reason=length" in error["error"]

@@ -1,0 +1,22 @@
+{
+  "model-spec-original": {
+    "reviewed": 1882,
+    "candidates": 2054,
+    "sha256": "b432c0bac57a573e6e0adcb2a26d29ff04520c35fcf115ef2cde4aa234d6d923"
+  },
+  "model-spec-generic": {
+    "reviewed": 1889,
+    "candidates": 2064,
+    "sha256": "62f9fc0094d8d49b1c9a06f61c5ab134aeae8efc4a44dd750809562fc808c52c"
+  },
+  "constitution-original": {
+    "reviewed": 916,
+    "candidates": 1026,
+    "sha256": "62a91bef8cc673275a1f74b6957c3c455798c0ee4775ffb0f556f5ccc52b1c76"
+  },
+  "constitution-generic": {
+    "reviewed": 926,
+    "candidates": 1022,
+    "sha256": "9fa0f0792945a6e223979f2c7e310c3b619b326c7e28e278642252e045fca56f"
+  }
+}
