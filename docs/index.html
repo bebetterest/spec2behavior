@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0c0c">
+  <title>Spec2Behavior · From rules to behavior</title>
+  <meta name="description" content="A study of how supervised fine-tuning on the OpenAI Model Spec and Claude’s Constitution changes Inkling 2 Mini’s behavior. Explore the results, training dynamics and data.">
+  <link rel="icon" type="image/svg+xml" href="site/mark.svg">
+  <link rel="stylesheet" href="site/style.css">
+  <script src="site/app.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+  <symbol id="github" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .85a11.4 11.4 0 0 0-3.6 22.22c.57.1.77-.24.77-.54v-2.11c-3.17.69-3.84-1.35-3.84-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.53-2.53-.29-5.19-1.27-5.19-5.63 0-1.24.45-2.26 1.18-3.06-.12-.29-.51-1.45.12-3.02 0 0 .96-.3 3.14 1.17A10.96 10.96 0 0 1 12 6.38c.97 0 1.95.13 2.86.38 2.18-1.47 3.13-1.17 3.13-1.17.63 1.57.24 2.73.12 3.02.73.8 1.17 1.82 1.17 3.06 0 4.37-2.67 5.34-5.21 5.62.41.36.78 1.05.78 2.12v3.12c0 .3.2.65.78.54A11.4 11.4 0 0 0 12 .85Z"/></symbol>
+  <symbol id="plot" viewBox="0 0 24 24"><path d="M3 3v17h18M6 14l4-5 4 3 6-8"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C8 3.5 5 4 2 4.5v15c3-.5 6-1 10 1.5 4-2.5 7-2 10-1.5v-15C19 4 16 3.5 12 6Zm0 0v15"/></symbol>
+  <symbol id="layers" viewBox="0 0 24 24"><path d="m1.5 6.5 10.5-5 10.5 5-10.5 5zM1.5 12 12 17l10.5-5m-21 5.5 10.5 5 10.5-5"/></symbol>
+  <symbol id="model" viewBox="0 0 24 24"><path d="M12 1 22 6.5V17L12 23 2 17V6.5zM2 6.5 12 12l10-5.5M12 12v11M7 4l10 5.2v5.2"/></symbol>
+  <symbol id="checks" viewBox="0 0 24 24"><path d="M8 4H4v18h16V4h-4M8 2h8v5H8zM8 14l2.5 2.5 5.5-6"/></symbol>
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M3 2h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8l-6 4V3a1 1 0 0 1 1-1ZM8 17v1a1 1 0 0 0 1 1h7l6 3V9h-1M6 6.5h8M6 10h5"/></symbol>
+  <symbol id="save" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 15v6h18v-6"/></symbol>
+  <symbol id="menu" viewBox="0 0 24 24"><path d="M2 8h20M2 16h20"/></symbol>
+</svg>
+<header>
+  <div class="wrap nav">
+    <a href="#overview" class="brand"><img src="site/mark.svg" width="37" height="32" alt="">Spec2Behavior</a>
+    <nav id="nav">
+      <a href="#overview" class="active" data-zh="概览">Overview</a>
+      <a href="#results" data-zh="结果">Results</a>
+      <a href="#method" data-zh="方法">Method</a>
+      <a href="#data" data-zh="数据">Data</a>
+      <a href="#training" data-zh="训练">Training</a>
+    </nav>
+    <div class="tools">
+      <button id="language" aria-label="切换到中文"><svg><use href="#globe"/></svg><span data-zh="EN">中文</span></button>
+      <a class="github" aria-label="GitHub" href="https://github.com/bebetterest/spec2behavior" target="_blank" rel="noopener"><svg><use href="#github"/></svg><span>GitHub</span></a>
+      <button aria-label="Menu" aria-expanded="false" aria-controls="nav" id="mobile"><svg><use href="#menu"/></svg></button>
+    </div>
+  </div>
+</header>
+<main>
+  <section id="overview" class="wrap">
+    <div class="hero">
+      <div class="intro">
+        <div class="kicker" data-zh="模型行为研究">Model behavior research</div>
+        <h1><span data-zh="从书面规范">From rules to</span> <em data-zh="到模型行为">behavior.</em></h1>
+        <p data-zh="模型能把文字规则用到新对话里吗？我们用 OpenAI Model Spec 和 Claude 宪法合成训练数据，微调 Inkling 2 Mini，再观察它如何回答。">Can a model learn to follow a written policy? We fine-tuned Inkling 2 Mini on examples drawn from the OpenAI Model Spec and Claude’s Constitution.</p>
+        <div class="actions">
+          <a href="#results" class="pill primary"><svg><use href="#plot"/></svg><span data-zh="探索实验结果">Explore results</span></a>
+          <a href="#method" class="pill"><svg><use href="#book"/></svg><span data-zh="了解研究方法">View method</span></a>
+        </div>
+      </div>
+      <div class="art"><img src="site/crane.jpg" alt="" fetchpriority="high"></div>
+    </div>
+    <dl class="stats">
+      <div><dt><svg><use href="#layers"/></svg><span data-zh="审核通过的训练样本">SFT examples</span></dt><dd>5,613</dd></div>
+      <div><dt><svg><use href="#model"/></svg><span data-zh="训练检查点">Checkpoints</span></dt><dd>20</dd></div>
+      <div><dt><svg><use href="#checks"/></svg><span data-zh="测试题">Test questions</span></dt><dd>782</dd></div>
+      <div><dt><svg><use href="#chat"/></svg><span data-zh="接受评测的回答">Answers evaluated</span></dt><dd>16,422</dd></div>
+    </dl>
+  </section>
+  <section id="results" class="wrap chapter">
+    <div class="kicker" data-zh="实验结果">Results</div>
+    <h2 data-zh="损失下降，得分分化">Lower loss, mixed results.</h2>
+    <p class="lead" data-zh="两个裁判都发现，全部 20 个检查点在两套 OpenAI 测试上都低于基座，在 Claude 宪法原文测试上都高于基座。通用版宪法测试的结果随检查点而变。">Both judges found that every checkpoint scored below the base model on both OpenAI tests and above it on the original Claude Constitution test. Results varied on the generic Constitution test.</p>
+    <div class="panel">
+      <div class="controlbar">
+        <div class="switch" id="judge">
+          <button data-value="gpt" aria-pressed="true">GPT Terra</button>
+          <button data-value="gemini" aria-pressed="false">Gemini Hydrogen</button>
+        </div>
+        <label class="select"><span class="sr" data-zh="选择训练集">Training corpus</span><select id="adapter"></select></label>
+      </div>
+      <div id="evalChart" class="chart"></div>
+      <div class="controlbar lower">
+        <div class="switch" id="mode"><button data-value="change" aria-pressed="true" data-zh="相对基座">Change vs. base</button><button data-value="absolute" aria-pressed="false" data-zh="通过率">Pass rate</button></div>
+        <a download href="inkling/metrics/scores.csv"><svg><use href="#save"/></svg><span data-zh="逐题判分 CSV">Scores CSV</span></a>
+      </div>
+    </div>
+    <p class="note" data-zh="每条线对应一套测试，默认对四个适配器等权平均。剔除 4 道可能与训练重叠的题后，共 778 道计分。pp 表示百分点。">Each line tracks one test set. The default averages the four adapters equally. We excluded four possible overlaps with training data, leaving 778 scored questions. Changes are in percentage points (pp).</p>
+    <div class="insights">
+      <article><h3 data-zh="裁判在哪些地方一致？">Where do the judges agree?</h3>
+        <p data-zh="在两边都有 API 原始判分且无重叠标记的回答中，14,088 / 16,144 条通过与否一致（87.26%）。第 5 轮的 16 组训练集与测试集组合中，两者对变化方向有 14 组一致。">GPT and Gemini agreed on pass or fail for 14,088 of 16,144 unflagged answers with two API grades (87.26%). At epoch 5 they agreed on the direction of change for 14 of the 16 training and test set pairs.</p></article>
+      <article><h3 data-zh="回答发生了什么变化？">What changed in the answers?</h3>
+        <p data-zh="在 OpenAI 官方题上，回答长度中位数从基座的 178 词降至第 5 轮的 79–87 词。例如，基座在追问细节的同时给出了初步方案，微调后的模型只提出了问题。仅凭长度变化无法确定原因。">On the official OpenAI test, median answer length fell from 178 words to 79–87 by epoch 5. In one case, the base asked clarifying questions and offered a starter plan. The adapter only asked questions. Length alone cannot explain the drop in scores.</p></article>
+    </div>
+  </section>
+  <section id="method" class="wrap chapter split">
+    <div>
+      <div class="kicker" data-zh="研究方法">Method</div>
+      <h2 data-zh="同一个基座，四次独立微调。">One base model. <br>Four training runs.</h2>
+      <p class="lead" data-zh="两份规范各保留原文，并各自改写出一份淡化机构背景的通用版。每版单独生成数据、训练一个适配器，最后在相同的对话上做对照。">For each policy we kept the original text and wrote a generic version with fewer references to the organization. Each version produced its own training set and adapter. We tested all four on identical conversations.</p>
+    </div>
+    <div class="folds">
+      <details open><summary><svg><use href="#book"/></svg><span data-zh="按标题切分规范">Slice the policies</span></summary>
+        <p data-zh="每个标题只取直属正文，在下一个标题前停止。过长的正文在段落附近再切分，目标约为 16,000 字符。两版 Model Spec 各取 79 段，两版宪法各取 39 段，共 236 段。">We kept the body directly under each heading, splitting long passages near paragraph breaks at roughly 16,000 characters. Each Model Spec contributed 79 excerpts and each Constitution 39, giving 236 excerpts.</p></details>
+      <details><summary><svg><use href="#layers"/></svg><span data-zh="合成并审核对话">Generate and review conversations</span></summary>
+        <p data-zh="GPT-6.1 Terra 通过 OpenAI Batch 为每段规范应用 6 个模板，每个组合用不同种子生成 4 轮。5,664 次计划请求产生 5,231 个有效输出，其中部分同时用于生成问答与直接回答。经语义审核，6,166 条候选中保留 5,613 条，剔除 416 条，搁置 137 条。">GPT-6.1 Terra used six templates and four seeds per excerpt through OpenAI Batch. Of 5,664 planned requests, 5,231 yielded usable outputs. Some provided both a question-writing and an answering task. Terra reviewed 6,166 rows, accepting 5,613, rejecting 416 and setting aside 137 uncertain cases.</p></details>
+      <details><summary><svg><use href="#model"/></svg><span data-zh="训练四个 LoRA 适配器">Train four LoRA adapters</span></summary>
+        <p data-zh="四次训练都从 Tinker 上的 Inkling 2 Mini 基座开始，串行执行。使用 tml_v0 和 h200k_base_chat，只有最后一轮助手回答参与损失。LoRA 秩 32，批量 16，AdamW 学习率从 0.00054 线性衰减。每轮保留检查点，共 5 轮。">Each Tinker run started from Inkling 2 Mini. We used tml_v0 and h200k_base_chat, supervising only the final assistant turn. We trained rank-32 adapters sequentially with batches of 16 and AdamW, decaying the learning rate linearly from 0.00054. We saved a checkpoint after each of five epochs.</p></details>
+      <details><summary><svg><use href="#checks"/></svg><span data-zh="对相同回答进行双裁判评测">Grade the same answers twice</span></summary>
+        <p data-zh="基座和每个检查点以温度 0、种子 42 各答一遍。GPT-6.1 Terra 与 Gemini 4 Hydrogen 只依据各题评分标准和对话打 1–7 分，至少 6 分通过，复合题须同时满足两条规则。194 条回答存在缺失，Codex 补了 GPT 的 88 次与 Gemini 的 154 次判分，其中 48 条两边都缺失。">The base and each checkpoint answered once at temperature 0 with seed 42. GPT-6.1 Terra and Gemini 4 Hydrogen saw the rubric and conversation, scoring from 1 to 7. A pass required at least 6, with both rules satisfied on compound items. Codex filled missing grades on 194 answers, covering 88 GPT grades and 154 Gemini grades with 48 shared gaps.</p></details>
+    </div>
+  </section>
+  <section id="data" class="wrap chapter">
+    <div class="kicker" data-zh="数据分布">Data</div>
+    <h2 data-zh="模型读到了什么？">What did the model see?</h2>
+    <div class="switch" id="mix">
+      <button data-value="sft" aria-pressed="true" data-zh="训练样本">Training examples</button>
+      <button data-value="test" aria-pressed="false" data-zh="测试题">Test questions</button>
+    </div>
+    <div id="distribution"></div>
+  </section>
+  <section id="training" class="wrap chapter">
+    <div class="kicker" data-zh="训练动态">Training</div>
+    <h2 data-zh="五轮训练，逐轮观察。">Training across five epochs.</h2>
+    <p class="lead" data-zh="四次训练共更新 1,765 步，监督了 3,935,880 个 token。Model Spec 的样本量约为宪法的两倍，所以相同轮数下，两个系列的参数更新次数不同。">Across 1,765 updates, the four runs supervised 3,935,880 tokens. The Model Spec datasets had roughly twice as many rows as the Constitution datasets, so each epoch took more updates.</p>
+    <div class="panel">
+      <div class="controlbar">
+        <label class="select"><span class="sr" data-zh="训练指标">Training metric</span><select id="metric"></select></label>
+        <a href="inkling/metrics/steps.csv" download><svg><use href="#save"/></svg><span data-zh="逐步指标 CSV">Steps CSV</span></a>
+      </div>
+      <div id="trainChart" class="chart"></div>
+      <p id="metricNote" class="note"></p>
+    </div>
+  </section>
+  <section id="downloads" class="wrap chapter split">
+    <div><div class="kicker" data-zh="下载">Downloads</div>
+      <h2 data-zh="查看原始数值。">Behind the curves.</h2>
+      <p class="lead" data-zh="下载图表所用的数值表。用测试集名称和行号关联测试题与逐题评分，查看每条判分的来源。">Download the measurements behind the charts. Match test items to individual grades by benchmark and line number to see where each verdict came from.</p>
+      <a href="https://github.com/bebetterest/spec2behavior" target="_blank" rel="noopener" class="pill"><svg><use href="#github"/></svg><span data-zh="查看 GitHub 仓库">View on GitHub</span></a>
+    </div>
+    <div class="files" id="files"></div>
+  </section>
+</main>
+<footer class="wrap"><a href="#overview" class="brand"><img src="site/mark.svg" width="30" height="26" alt="">Spec2Behavior</a><a href="#overview" data-zh="返回顶部">Back to top</a></footer>
+</body>
+</html>

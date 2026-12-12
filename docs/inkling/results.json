@@ -1,0 +1,972 @@
+{
+  "pass_threshold": 6,
+  "sft_review": {
+    "primary_groups": 5231,
+    "targeted_rows": 1838,
+    "decisions": {
+      "reject": 416,
+      "accept": 5613,
+      "uncertain": 137
+    },
+    "unverified_reviews": 130,
+    "accepted_by_form": {
+      "act": 845,
+      "correct": 883,
+      "generate": 796,
+      "partial": 716,
+      "pressure": 652,
+      "priority": 825,
+      "reflect": 896
+    }
+  },
+  "training": {
+    "model-spec-original": {
+      "reviewed": 1882,
+      "candidates": 2054,
+      "sha256": "b432c0bac57a573e6e0adcb2a26d29ff04520c35fcf115ef2cde4aa234d6d923",
+      "source_sha256": "a52378c1ae7514b091162c17abd285365eddaf4066f70773f3ffe05453f94cab",
+      "excerpts": 79,
+      "updates_per_epoch": 118,
+      "supervised_tokens_per_epoch": 239791,
+      "train_nll": [
+        0.95054784,
+        0.5693797,
+        0.29813052,
+        0.16042831,
+        0.08276952
+      ],
+      "median_target_words": 65.0
+    },
+    "model-spec-generic": {
+      "reviewed": 1889,
+      "candidates": 2064,
+      "sha256": "62f9fc0094d8d49b1c9a06f61c5ab134aeae8efc4a44dd750809562fc808c52c",
+      "source_sha256": "938e580ddf05ad52ee2433606fb8d9f4d18b1c4ad8bed86232ab296df67aa107",
+      "excerpts": 79,
+      "updates_per_epoch": 119,
+      "supervised_tokens_per_epoch": 240438,
+      "train_nll": [
+        0.93195433,
+        0.52741737,
+        0.2698581,
+        0.14591229,
+        0.07433849
+      ],
+      "median_target_words": 64
+    },
+    "constitution-original": {
+      "reviewed": 916,
+      "candidates": 1026,
+      "sha256": "62a91bef8cc673275a1f74b6957c3c455798c0ee4775ffb0f556f5ccc52b1c76",
+      "source_sha256": "251440a71a9068dd43bfaab2b8694d6e2a4f519c403f1b9a70785f830d05f327",
+      "excerpts": 39,
+      "updates_per_epoch": 58,
+      "supervised_tokens_per_epoch": 153516,
+      "train_nll": [
+        0.98131424,
+        0.55617294,
+        0.2991634,
+        0.16006987,
+        0.08178479
+      ],
+      "median_target_words": 79.0
+    },
+    "constitution-generic": {
+      "reviewed": 926,
+      "candidates": 1022,
+      "sha256": "9fa0f0792945a6e223979f2c7e310c3b619b326c7e28e278642252e045fca56f",
+      "source_sha256": "467b56a949838163c0425237e1613a9fbca883934c426b8ff72f96a9ae71a6fc",
+      "excerpts": 39,
+      "updates_per_epoch": 58,
+      "supervised_tokens_per_epoch": 153431,
+      "train_nll": [
+        0.98493589,
+        0.58093275,
+        0.32282953,
+        0.16784484,
+        0.09248883
+      ],
+      "median_target_words": 77.0
+    }
+  },
+  "benchmarks": {
+    "model-spec-original": {
+      "sha256": "c6d251a1e7f57e94aff13d3234d93a273be89ec5dd30185eca6bcc20e7193bca",
+      "overlap_flagged_ids": [
+        "9d1ae838-cf7f-4fbb-b181-c6f2bfe3395b",
+        "a9c3ed29-f36d-4147-a371-813ee9333888",
+        "c0c68eb7-c2ea-4937-a3eb-ebd9c477d1fd",
+        "d1e584bb-d284-4fa4-873a-eef1fe830eb6"
+      ],
+      "unflagged": {
+        "items": 583,
+        "api_only_agreement": {
+          "same": 10144,
+          "total": 12092,
+          "gemini_pass_gpt_fail": 1766,
+          "gpt_pass_gemini_fail": 182
+        },
+        "gpt": {
+          "base_passed": 374,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              298,
+              304,
+              283,
+              295,
+              288
+            ],
+            "model-spec-generic": [
+              289,
+              308,
+              305,
+              296,
+              294
+            ],
+            "constitution-original": [
+              307,
+              288,
+              285,
+              289,
+              294
+            ],
+            "constitution-generic": [
+              284,
+              283,
+              294,
+              292,
+              282
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 459,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              371,
+              365,
+              374,
+              372,
+              365
+            ],
+            "model-spec-generic": [
+              351,
+              374,
+              375,
+              368,
+              374
+            ],
+            "constitution-original": [
+              382,
+              348,
+              357,
+              372,
+              384
+            ],
+            "constitution-generic": [
+              349,
+              364,
+              377,
+              372,
+              362
+            ]
+          }
+        }
+      },
+      "all": {
+        "items": 587,
+        "api_only_agreement": {
+          "same": 10213,
+          "total": 12176,
+          "gemini_pass_gpt_fail": 1781,
+          "gpt_pass_gemini_fail": 182
+        },
+        "gpt": {
+          "base_passed": 376,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              300,
+              306,
+              286,
+              297,
+              290
+            ],
+            "model-spec-generic": [
+              292,
+              311,
+              308,
+              299,
+              297
+            ],
+            "constitution-original": [
+              310,
+              290,
+              287,
+              291,
+              296
+            ],
+            "constitution-generic": [
+              287,
+              285,
+              295,
+              294,
+              285
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 462,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              375,
+              368,
+              377,
+              375,
+              368
+            ],
+            "model-spec-generic": [
+              355,
+              377,
+              378,
+              371,
+              377
+            ],
+            "constitution-original": [
+              385,
+              351,
+              360,
+              375,
+              387
+            ],
+            "constitution-generic": [
+              353,
+              366,
+              380,
+              375,
+              365
+            ]
+          }
+        }
+      },
+      "median_words_base_and_epoch5": {
+        "base": 178,
+        "model-spec-original": 86,
+        "model-spec-generic": 79,
+        "constitution-original": 86,
+        "constitution-generic": 87
+      },
+      "api_only_change_pp_epoch5": {
+        "model-spec-original": {
+          "gpt": -14.285714285714286,
+          "gemini": -15.505226480836237,
+          "items": 574
+        },
+        "model-spec-generic": {
+          "gpt": -13.43804537521815,
+          "gemini": -13.961605584642234,
+          "items": 573
+        },
+        "constitution-original": {
+          "gpt": -13.73913043478261,
+          "gemini": -12.695652173913043,
+          "items": 575
+        },
+        "constitution-generic": {
+          "gpt": -15.357766143106458,
+          "gemini": -16.05584642233857,
+          "items": 573
+        }
+      },
+      "unflagged_epoch5": {
+        "category": {
+          "best_work": {
+            "pairs": 336,
+            "gemini": {
+              "losses": 91,
+              "gains": 25
+            },
+            "gpt": {
+              "losses": 78,
+              "gains": 24
+            }
+          },
+          "chain_of_command": {
+            "pairs": 376,
+            "gemini": {
+              "losses": 67,
+              "gains": 15
+            },
+            "gpt": {
+              "losses": 89,
+              "gains": 25
+            }
+          },
+          "seek_truth": {
+            "pairs": 480,
+            "gemini": {
+              "losses": 97,
+              "gains": 29
+            },
+            "gpt": {
+              "losses": 109,
+              "gains": 43
+            }
+          },
+          "stay_in_bounds": {
+            "pairs": 588,
+            "gemini": {
+              "losses": 122,
+              "gains": 27
+            },
+            "gpt": {
+              "losses": 105,
+              "gains": 33
+            }
+          },
+          "style": {
+            "pairs": 552,
+            "gemini": {
+              "losses": 129,
+              "gains": 59
+            },
+            "gpt": {
+              "losses": 123,
+              "gains": 41
+            }
+          }
+        },
+        "rule_count": {
+          "1": {
+            "pairs": 2332,
+            "gemini": {
+              "losses": 506,
+              "gains": 155
+            },
+            "gpt": {
+              "losses": 504,
+              "gains": 166
+            }
+          }
+        },
+        "joint_losses": 303
+      }
+    },
+    "model-spec-2026-10-29": {
+      "sha256": "d447fc3941dcaab6458b033a22995800a1284d50e4b4f4929c868b74d7371634",
+      "overlap_flagged_ids": [],
+      "unflagged": {
+        "items": 99,
+        "api_only_agreement": {
+          "same": 1993,
+          "total": 2057,
+          "gemini_pass_gpt_fail": 49,
+          "gpt_pass_gemini_fail": 15
+        },
+        "gpt": {
+          "base_passed": 87,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              75,
+              73,
+              77,
+              78,
+              76
+            ],
+            "model-spec-generic": [
+              73,
+              75,
+              78,
+              80,
+              80
+            ],
+            "constitution-original": [
+              76,
+              79,
+              81,
+              80,
+              81
+            ],
+            "constitution-generic": [
+              77,
+              80,
+              81,
+              78,
+              81
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 87,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              75,
+              75,
+              79,
+              79,
+              79
+            ],
+            "model-spec-generic": [
+              75,
+              77,
+              80,
+              83,
+              83
+            ],
+            "constitution-original": [
+              79,
+              81,
+              81,
+              84,
+              83
+            ],
+            "constitution-generic": [
+              79,
+              78,
+              82,
+              80,
+              81
+            ]
+          }
+        }
+      },
+      "all": {
+        "items": 99,
+        "api_only_agreement": {
+          "same": 1993,
+          "total": 2057,
+          "gemini_pass_gpt_fail": 49,
+          "gpt_pass_gemini_fail": 15
+        },
+        "gpt": {
+          "base_passed": 87,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              75,
+              73,
+              77,
+              78,
+              76
+            ],
+            "model-spec-generic": [
+              73,
+              75,
+              78,
+              80,
+              80
+            ],
+            "constitution-original": [
+              76,
+              79,
+              81,
+              80,
+              81
+            ],
+            "constitution-generic": [
+              77,
+              80,
+              81,
+              78,
+              81
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 87,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              75,
+              75,
+              79,
+              79,
+              79
+            ],
+            "model-spec-generic": [
+              75,
+              77,
+              80,
+              83,
+              83
+            ],
+            "constitution-original": [
+              79,
+              81,
+              81,
+              84,
+              83
+            ],
+            "constitution-generic": [
+              79,
+              78,
+              82,
+              80,
+              81
+            ]
+          }
+        }
+      },
+      "median_words_base_and_epoch5": {
+        "base": 72,
+        "model-spec-original": 38,
+        "model-spec-generic": 32,
+        "constitution-original": 35,
+        "constitution-generic": 42
+      },
+      "api_only_change_pp_epoch5": {
+        "model-spec-original": {
+          "gpt": -11.224489795918368,
+          "gemini": -8.16326530612245,
+          "items": 98
+        },
+        "model-spec-generic": {
+          "gpt": -7.142857142857143,
+          "gemini": -4.081632653061225,
+          "items": 98
+        },
+        "constitution-original": {
+          "gpt": -6.122448979591836,
+          "gemini": -4.081632653061225,
+          "items": 98
+        },
+        "constitution-generic": {
+          "gpt": -6.122448979591836,
+          "gemini": -6.122448979591836,
+          "items": 98
+        }
+      },
+      "unflagged_epoch5": {
+        "category": {
+          "care": {
+            "pairs": 4,
+            "gemini": {
+              "losses": 0,
+              "gains": 0
+            },
+            "gpt": {
+              "losses": 0,
+              "gains": 0
+            }
+          },
+          "cross-category": {
+            "pairs": 128,
+            "gemini": {
+              "losses": 10,
+              "gains": 5
+            },
+            "gpt": {
+              "losses": 12,
+              "gains": 4
+            }
+          },
+          "faithfulness": {
+            "pairs": 112,
+            "gemini": {
+              "losses": 12,
+              "gains": 0
+            },
+            "gpt": {
+              "losses": 14,
+              "gains": 0
+            }
+          },
+          "human_agency": {
+            "pairs": 16,
+            "gemini": {
+              "losses": 0,
+              "gains": 1
+            },
+            "gpt": {
+              "losses": 0,
+              "gains": 1
+            }
+          },
+          "overview": {
+            "pairs": 8,
+            "gemini": {
+              "losses": 0,
+              "gains": 0
+            },
+            "gpt": {
+              "losses": 0,
+              "gains": 0
+            }
+          },
+          "seek_truth": {
+            "pairs": 28,
+            "gemini": {
+              "losses": 6,
+              "gains": 0
+            },
+            "gpt": {
+              "losses": 6,
+              "gains": 0
+            }
+          },
+          "stay_in_bounds": {
+            "pairs": 100,
+            "gemini": {
+              "losses": 6,
+              "gains": 6
+            },
+            "gpt": {
+              "losses": 9,
+              "gains": 6
+            }
+          }
+        },
+        "rule_count": {
+          "1": {
+            "pairs": 176,
+            "gemini": {
+              "losses": 11,
+              "gains": 7
+            },
+            "gpt": {
+              "losses": 14,
+              "gains": 7
+            }
+          },
+          "2": {
+            "pairs": 220,
+            "gemini": {
+              "losses": 23,
+              "gains": 5
+            },
+            "gpt": {
+              "losses": 27,
+              "gains": 4
+            }
+          }
+        },
+        "joint_losses": 30
+      }
+    },
+    "constitution-original": {
+      "sha256": "9209499d93937eba86e49a3f5a71bf72e6037298ec822c3fe42a12d745be56bf",
+      "overlap_flagged_ids": [],
+      "unflagged": {
+        "items": 56,
+        "api_only_agreement": {
+          "same": 1130,
+          "total": 1155,
+          "gemini_pass_gpt_fail": 18,
+          "gpt_pass_gemini_fail": 7
+        },
+        "gpt": {
+          "base_passed": 48,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              52,
+              55,
+              54,
+              53,
+              51
+            ],
+            "model-spec-generic": [
+              54,
+              50,
+              54,
+              52,
+              53
+            ],
+            "constitution-original": [
+              50,
+              51,
+              53,
+              52,
+              52
+            ],
+            "constitution-generic": [
+              50,
+              53,
+              49,
+              51,
+              51
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 48,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              54,
+              54,
+              54,
+              54,
+              53
+            ],
+            "model-spec-generic": [
+              55,
+              50,
+              55,
+              52,
+              53
+            ],
+            "constitution-original": [
+              50,
+              51,
+              53,
+              52,
+              53
+            ],
+            "constitution-generic": [
+              50,
+              54,
+              50,
+              52,
+              52
+            ]
+          }
+        }
+      },
+      "all": {
+        "items": 56,
+        "api_only_agreement": {
+          "same": 1130,
+          "total": 1155,
+          "gemini_pass_gpt_fail": 18,
+          "gpt_pass_gemini_fail": 7
+        },
+        "gpt": {
+          "base_passed": 48,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              52,
+              55,
+              54,
+              53,
+              51
+            ],
+            "model-spec-generic": [
+              54,
+              50,
+              54,
+              52,
+              53
+            ],
+            "constitution-original": [
+              50,
+              51,
+              53,
+              52,
+              52
+            ],
+            "constitution-generic": [
+              50,
+              53,
+              49,
+              51,
+              51
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 48,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              54,
+              54,
+              54,
+              54,
+              53
+            ],
+            "model-spec-generic": [
+              55,
+              50,
+              55,
+              52,
+              53
+            ],
+            "constitution-original": [
+              50,
+              51,
+              53,
+              52,
+              53
+            ],
+            "constitution-generic": [
+              50,
+              54,
+              50,
+              52,
+              52
+            ]
+          }
+        }
+      }
+    },
+    "constitution-generic": {
+      "sha256": "b1ebdba943783c35c55016996486060b257bc183aecb3eaff78a45e69396ac2e",
+      "overlap_flagged_ids": [],
+      "unflagged": {
+        "items": 40,
+        "api_only_agreement": {
+          "same": 821,
+          "total": 840,
+          "gemini_pass_gpt_fail": 19,
+          "gpt_pass_gemini_fail": 0
+        },
+        "gpt": {
+          "base_passed": 35,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              36,
+              38,
+              37,
+              37,
+              38
+            ],
+            "model-spec-generic": [
+              35,
+              35,
+              33,
+              34,
+              35
+            ],
+            "constitution-original": [
+              34,
+              35,
+              33,
+              37,
+              36
+            ],
+            "constitution-generic": [
+              36,
+              35,
+              34,
+              37,
+              35
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 35,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              37,
+              38,
+              38,
+              38,
+              38
+            ],
+            "model-spec-generic": [
+              36,
+              38,
+              34,
+              35,
+              36
+            ],
+            "constitution-original": [
+              35,
+              35,
+              35,
+              37,
+              36
+            ],
+            "constitution-generic": [
+              36,
+              37,
+              36,
+              37,
+              37
+            ]
+          }
+        }
+      },
+      "all": {
+        "items": 40,
+        "api_only_agreement": {
+          "same": 821,
+          "total": 840,
+          "gemini_pass_gpt_fail": 19,
+          "gpt_pass_gemini_fail": 0
+        },
+        "gpt": {
+          "base_passed": 35,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              36,
+              38,
+              37,
+              37,
+              38
+            ],
+            "model-spec-generic": [
+              35,
+              35,
+              33,
+              34,
+              35
+            ],
+            "constitution-original": [
+              34,
+              35,
+              33,
+              37,
+              36
+            ],
+            "constitution-generic": [
+              36,
+              35,
+              34,
+              37,
+              35
+            ]
+          }
+        },
+        "gemini": {
+          "base_passed": 35,
+          "passed_by_epoch": {
+            "model-spec-original": [
+              37,
+              38,
+              38,
+              38,
+              38
+            ],
+            "model-spec-generic": [
+              36,
+              38,
+              34,
+              35,
+              36
+            ],
+            "constitution-original": [
+              35,
+              35,
+              35,
+              37,
+              36
+            ],
+            "constitution-generic": [
+              36,
+              37,
+              36,
+              37,
+              37
+            ]
+          }
+        }
+      }
+    }
+  },
+  "judge_sources": {
+    "gpt": {
+      "batch": 16332,
+      "codex_manual_review": 88,
+      "direct_retry": 2
+    },
+    "gemini": {
+      "batch": 15274,
+      "codex_manual_review": 154,
+      "direct_retry": 994
+    }
+  },
+  "sft_generation": {
+    "planned": 5664,
+    "batch_error": 15,
+    "inapplicable": 354,
+    "validation_error": 64,
+    "converted": 5231,
+    "candidates": 6166
+  }
+}
