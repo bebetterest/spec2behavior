@@ -1,5 +1,7 @@
 # Spec2Behavior
 
+[Project website](https://liyujian.cn/spec2behavior/) · [中文主页](https://liyujian.cn/spec2behavior/?lang=zh) · [Inkling 2 Mini results](https://liyujian.cn/spec2behavior/#results)
+
 ![Hand-drawn Spec2Behavior workflow from specification through synthesis, review, supervised fine-tuning, and evaluation](assets/spec2behavior-hero.jpg)
 
 Spec2Behavior synthesizes training data and fine-tunes models from written behavioral specifications, using model specs and constitutions as sources and [Tinker](https://tinker-docs.thinkingmachines.ai/) for training.
